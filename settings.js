@@ -2,9 +2,9 @@
 'use strict';
 
 const STORAGE = { effort: 'deepseek.effort', mode: 'openghost.mode', model: 'openghost.model', catalog: 'openghost.catalog', free: 'openghost.freeOnly', fallback: 'openghost.fallbackModel' };
-const KEYS = { openai: 'openai.apiKey', anthropic: 'anthropic.apiKey', deepseek: 'deepseek.apiKey', openrouter: 'openrouter.apiKey', nvidia: 'nvidia.apiKey', gemini: 'gemini.apiKey', venice: 'venice.apiKey', iteracompute: 'iteracompute.apiKey', zro: 'zro.apiKey', infron: 'infron.apiKey', tokenharbor: 'tokenharbor.apiKey', yeta: 'yeta.apiKey', wusrouter: 'wusrouter.apiKey', coarena: 'coarena.apiKey', nararouter: 'nararouter.apiKey', crowllm: 'crowllm.apiKey', '100milionseek': '100milionseek.apiKey', modeluxai: 'modeluxai.apiKey', refuseless: 'refuseless.apiKey', cantrust: 'cantrust.apiKey', local: 'local.address', custom: 'custom.apiKey' };
+const KEYS = { openai: 'openai.apiKey', anthropic: 'anthropic.apiKey', deepseek: 'deepseek.apiKey', openrouter: 'openrouter.apiKey', nvidia: 'nvidia.apiKey', gemini: 'gemini.apiKey', venice: 'venice.apiKey', iteracompute: 'iteracompute.apiKey', zro: 'zro.apiKey', infron: 'infron.apiKey', tokenharbor: 'tokenharbor.apiKey', yeta: 'yeta.apiKey', wusrouter: 'wusrouter.apiKey', coarena: 'coarena.apiKey', nararouter: 'nararouter.apiKey', crowllm: 'crowllm.apiKey', '100milionseek': '100milionseek.apiKey', modeluxai: 'modeluxai.apiKey', refuseless: 'refuseless.apiKey', cantrust: 'cantrust.apiKey', sandbase: 'sandbase.apiKey', local: 'local.address', custom: 'custom.apiKey' };
 // The order providers appear in, in the settings and in the model picker.
-const ORDER = ['chatgpt', 'openai', 'grok', 'iteracompute', 'zro', 'infron', 'tokenharbor', 'yeta', 'wusrouter', 'coarena', 'nararouter', 'crowllm', 'refuseless', '100milionseek', 'modeluxai', 'cantrust', 'anthropic', 'deepseek', 'openrouter', 'nvidia', 'gemini', 'venice', 'local', 'custom'];
+const ORDER = ['chatgpt', 'openai', 'grok', 'iteracompute', 'zro', 'infron', 'tokenharbor', 'yeta', 'wusrouter', 'coarena', 'nararouter', 'crowllm', 'refuseless', '100milionseek', 'modeluxai', 'cantrust', 'sandbase', 'anthropic', 'deepseek', 'openrouter', 'nvidia', 'gemini', 'venice', 'local', 'custom'];
 // The providers a plan pays for: reached by signing in, with no key and no field to type one into.
 const ACCOUNTS = ['chatgpt', 'grok'];
 // The provider the app starts with: the settings ask for its key when nothing is connected, and new chats take its first
@@ -36,6 +36,7 @@ const LINKS = {
  '100milionseek': ['https://100milionseek.top/', '100milionseek.top'],
  modeluxai: ['https://modeluxai.com/', 'modeluxai.com'],
  cantrust: ['https://cantrustai.xyz/', 'cantrustai.xyz'],
+ sandbase: ['https://www.sandbase.ai/console/keys', 'sandbase.ai'],
 };
 // What the user may write in by hand where a provider's own word is not enough. `models`: names of models its list
 // does not hold. `context`: the size of the window, for the providers whose servers may not tell it. `address`: where a
@@ -59,6 +60,7 @@ const HAND = {
  '100milionseek': { models: '100milionseek.models' },
  modeluxai: { models: 'modeluxai.models' },
  cantrust: { models: 'cantrust.models' },
+ sandbase: { models: 'sandbase.models' },
  local: { models: 'local.models', context: 'local.context' },
  custom: { models: 'custom.models', context: 'custom.context', address: 'custom.address' },
 };
@@ -68,7 +70,7 @@ const LOCAL = { window: 32768, presets: [['Ollama', 'http://localhost:11434'], [
 // The providers reached by an address the user gives.
 const SERVED = new Set(['local', 'custom']);
 // CanTrust's key prefix is not documented, so its field shows the generic shape the others use when none is known.
-const PLACEHOLDERS = { cantrust: 'sk-.', anthropic: 'sk-ant-…', openrouter: 'sk-or-…', nvidia: 'nvapi-…', gemini: 'AIza…', venice: 'vapi_…', tokenharbor: 'thk_live_…', coarena: 'coa_…', nararouter: 'sk-nry-…', crowllm: 'sk-crow-…', refuseless: 'sk-…', '100milionseek': 'hms-…', modeluxai: 'sk-…' };
+const PLACEHOLDERS = { cantrust: 'sk-.', sandbase: 'sb-…', anthropic: 'sk-ant-…', openrouter: 'sk-or-…', nvidia: 'nvapi-…', gemini: 'AIza…', venice: 'vapi_…', tokenharbor: 'thk_live_…', coarena: 'coa_…', nararouter: 'sk-nry-…', crowllm: 'sk-crow-…', refuseless: 'sk-…', '100milionseek': 'hms-…', modeluxai: 'sk-…' };
 const MODES = ['ask', 'auto', 'full'];
 const DEFAULT_MODE = 'ask';
 const CHECK_DELAY = 400;
@@ -830,6 +832,7 @@ class Settings {
    section('100milionseek', '100milionseek', keyRow('100milionseek') + handRow('100milionseek', 'models', 'deepseek-v4.1-flash-free')),
    section('modeluxai', 'ModelUXAI', keyRow('modeluxai') + handRow('modeluxai', 'models', 'glm-5.3-flash')),
    section('cantrust', 'CanTrust', keyRow('cantrust') + handRow('cantrust', 'models', 'deepseek-v4.1-flash')),
+   section('sandbase', 'SandBase', keyRow('sandbase') + handRow('sandbase', 'models', 'deepseek/deepseek-v4.1-flash:free')),
    section('anthropic', 'Anthropic', keyRow('anthropic') + handRow('anthropic', 'models', 'claude-…')),
    section('deepseek', 'DeepSeek', keyRow('deepseek')),
    section('openrouter', 'OpenRouter', keyRow('openrouter')),
