@@ -26,10 +26,13 @@ const MillionSeek = require('./100milionseek');
 const ModelUXAI = require('./modeluxai');
 const CanTrust = require('./cantrust');
 const SandBase = require('./sandbase');
+const OpenCode = require('./opencode');
+const Copilot = require('./copilot');
 const Local = require('./local');
+const Prices = require('./prices');
 
 const runs = new Map();
-const ENGINES = { openai: OpenAI, chatgpt: OpenAI, grok: OpenAI, anthropic: Claude, openrouter: OpenRouter, nvidia: Nvidia, gemini: Gemini, venice: Venice, iteracompute: IteraCompute, zro: Zro, infron: Infron, tokenharbor: TokenHarbor, yeta: Yeta, wusrouter: WusRouter, coarena: Coarena, nararouter: NaraRouter, crowllm: CrowLLM, refuseless: Refuseless, '100milionseek': MillionSeek, modeluxai: ModelUXAI, cantrust: CanTrust, sandbase: SandBase, local: Local, custom: Local };
+const ENGINES = { openai: OpenAI, chatgpt: OpenAI, grok: OpenAI, anthropic: Claude, openrouter: OpenRouter, 'opencode-go': OpenCode, opencode: OpenCode, copilot: Copilot, nvidia: Nvidia, gemini: Gemini, venice: Venice, iteracompute: IteraCompute, zro: Zro, infron: Infron, tokenharbor: TokenHarbor, yeta: Yeta, wusrouter: WusRouter, coarena: Coarena, nararouter: NaraRouter, crowllm: CrowLLM, refuseless: Refuseless, '100milionseek': MillionSeek, modeluxai: ModelUXAI, cantrust: CanTrust, sandbase: SandBase, local: Local, custom: Local };
 // The providers whose plan pays for the models, reached by a sign-in rather than a key.
 const AUTH = { chatgpt: ChatGPT, grok: Grok };
 const PROVIDERS = new Set(Object.keys(ENGINES));
@@ -97,6 +100,8 @@ function register(fromApp) {
    return { ...(await api.status()), error: error.message };
   }
  };
+ // Where models start to cost more for a long request (prices.js): asked for only while a chat saves that way.
+ ipcMain.handle('llm:steps', async event => fromApp(event) ? Prices.steps() : { at: 0, models: {} });
  // The device flow's code is shown by the window that asked for the sign-in, while the browser holds the page.
  ipcMain.handle('auth:login', auth((api, event, provider) => api.login(info => {
   if (!event.sender.isDestroyed()) event.sender.send('auth:device', { provider, ...info });
@@ -112,12 +117,24 @@ function register(fromApp) {
    return { error: error.message, status: error.status || 0 };
   }
  });
+ ipcMain.handle('copilot:status', async (event, extra) => {
+  if (!fromApp(event)) return { connected: false };
+  const key = typeof extra?.key === 'string' ? extra.key : '';
+  const address = typeof extra?.address === 'string' ? extra.address : '';
+  return Copilot.status({ key, address }, { version: app.getVersion() });
+ });
+ ipcMain.handle('copilot:disconnect', async event => {
+  if (!fromApp(event)) return { connected: false };
+  await Copilot.stop().catch(() => {});
+  return { connected: false };
+ });
 }
 
 function cancelAll() {
  for (const controller of runs.values()) controller.abort();
  ChatGPT.cancel();
  Grok.cancel();
+ Copilot.stop().catch(() => {});
 }
 
 // Stops what one window asked for, when that window is gone and another goes on working.

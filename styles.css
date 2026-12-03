@@ -1712,7 +1712,7 @@ html[data-picture="shown"][data-theme="light"] {
   --chat-picture-veil: 62%;
 }
 
-html[data-picture] .main {
+html[data-picture]:not(.is-quick) .main {
   background:
     linear-gradient(color-mix(in srgb, var(--chat-bg) var(--chat-picture-veil), transparent), color-mix(in srgb, var(--chat-bg) var(--chat-picture-veil), transparent)),
     var(--chat-picture) center / cover no-repeat,
@@ -1720,22 +1720,43 @@ html[data-picture] .main {
   transition: left var(--motion-duration) var(--motion-easing), right var(--motion-duration) var(--motion-easing), --chat-picture-veil 0.36s ease;
 }
 
-html[data-picture="shown"] .main {
+html[data-picture="shown"]:not(.is-quick) .main {
   transition: left var(--motion-duration) var(--motion-easing), right var(--motion-duration) var(--motion-easing), --chat-picture-veil 0.8s var(--motion-easing);
 }
 
-html[data-picture] .thread-view::before,
-html[data-picture] .thread-view::after {
+/* The messages fade into the picture at the top and the bottom under a copy of the chat's own ground laid over them,
+   the same picture behind the same veil, clear in the middle. A mask on the thread itself would do it too, but under a
+   mask nothing in the thread can blur what lies behind it: the glass of the selection's menu (Copy, Ask OpenGhost,
+   Mini chat) and the mist round a selection went clear, and the menu's words were lost on the picture. The mini chat
+   and the quick chat keep their plain ground: only the chat's own thread fades so, never theirs. */
+html[data-picture]:not(.is-quick) .main > .thread-view::before {
+  inset: 0;
+  height: auto;
+  background:
+    linear-gradient(color-mix(in srgb, var(--chat-bg) var(--chat-picture-veil), transparent), color-mix(in srgb, var(--chat-bg) var(--chat-picture-veil), transparent)),
+    var(--chat-picture) center / cover no-repeat,
+    var(--chat-bg);
+  -webkit-mask-image: linear-gradient(#000, transparent calc(var(--composer-bottom-gap) + 12px), transparent calc(100% - var(--composer-bottom-gap) - 12px), #000);
+  mask-image: linear-gradient(#000, transparent calc(var(--composer-bottom-gap) + 12px), transparent calc(100% - var(--composer-bottom-gap) - 12px), #000);
+}
+
+html[data-picture]:not(.is-quick) .main > .thread-view::after {
   display: none;
 }
 
-html[data-picture] .thread {
-  -webkit-mask-image: linear-gradient(transparent, #000 calc(var(--composer-bottom-gap) + 12px), #000 calc(100% - var(--composer-bottom-gap) - 12px), transparent);
-  mask-image: linear-gradient(transparent, #000 calc(var(--composer-bottom-gap) + 12px), #000 calc(100% - var(--composer-bottom-gap) - 12px), transparent);
+/* While a piece of a reply is selected the edges step back with the feed under them, with the same blur and dimming:
+   left sharp, they cut the mist off short of the top and the bottom. */
+html[data-picture]:not(.is-quick) .main > .thread-view::before {
+  transition: filter 0.42s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+html[data-picture]:not(.is-quick) .main.is-veiled > .thread-view::before {
+  filter: var(--veil);
+  transition: filter 0.52s var(--motion-easing);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-picture] .main {
+  html[data-picture]:not(.is-quick) .main {
     transition: left var(--motion-duration) var(--motion-easing), right var(--motion-duration) var(--motion-easing);
   }
 }
@@ -2083,31 +2104,31 @@ html[data-picture] .thread {
   color: rgb(var(--bubble-fg-rgb));
 }
 
-/* While it waits the message is still the user's to rewrite or take away: two small buttons stand before its last part,
-   level with its middle, and go the moment the agent takes it. */
-.message:has(> .queued-tools) {
-  anchor-scope: --queued;
-}
-
-.message:has(> .queued-tools) > :nth-last-child(1 of .media, .message-files, .message-quote, .message-bubble) {
-  anchor-name: --queued;
+/* While it waits the message is still the user's to send at once or to take back into the field: two small buttons
+   stand under it, where its Copy stands once it is read, and go the moment the agent takes it. Its own tools come back
+   in the same place then, and the leaving buttons lie over them as they fade, so nothing under it moves. */
+.message.is-queued > .message-tools {
+  display: none;
 }
 
 .queued-tools {
-  position: absolute;
-  position-anchor: --queued;
-  top: anchor(center);
-  right: calc(anchor(left) + 6px);
   display: flex;
+  align-self: flex-end;
   gap: 2px;
-  translate: 0 -50%;
+  min-height: 28px;
   animation: queued-tools-in 0.45s var(--motion-easing) 0.1s both;
+}
+
+.message:not(.is-queued) > .queued-tools {
+  position: absolute;
+  right: 0;
+  bottom: 0;
 }
 
 @keyframes queued-tools-in {
   from {
     opacity: 0;
-    transform: translateX(8px);
+    transform: translateY(-4px);
   }
 }
 
@@ -2374,6 +2395,49 @@ ghost-thinking {
   margin-top: 10px;
   color: var(--fg-secondary);
   font-size: var(--small-font-size);
+}
+
+/* What a rule of the user's did (rules.js): a quiet line under the reply, with the mark of a rule. */
+.message-rule {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 8px;
+  color: rgba(var(--fg-rgb), 0.5);
+  font-size: var(--small-font-size);
+  line-height: 1.35;
+}
+
+.message-rule svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.message-rule-text {
+  min-width: 0;
+}
+
+.message-rule-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(var(--fg-rgb), 0.07);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
+  cursor: pointer;
+}
+
+.message-rule-action:hover {
+  background: rgba(var(--fg-rgb), 0.11);
 }
 
 .message-content:empty + .message-note,
@@ -2668,6 +2732,28 @@ ghost-thinking {
   height: 6px;
   border-radius: 50%;
   background: currentColor;
+}
+
+/* A rule of the user's asks about the step (rules.js): its name beside the mark of a rule, in the card's quiet ink. */
+.approval-effect.is-rule {
+  --tone: var(--fg-rgb);
+  background: rgba(var(--fg-rgb), 0.08);
+  color: rgba(var(--fg-rgb), 0.72);
+}
+
+.approval-effect.is-rule::before {
+  display: none;
+}
+
+.approval-rule-glyph {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.approval-rule-name {
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
 }
 
 .approval-effect.is-count {
@@ -3232,7 +3318,7 @@ button.thread-fork-name:focus-visible {
    and a line a model with a meter of its cache, then the context. */
 .stats-item {
   align-self: center;
-  width: min(468px, 100%);
+  width: min(540px, 100%);
 }
 
 .stats {
@@ -3466,9 +3552,10 @@ button.thread-fork-name:focus-visible {
 
 /* One line a model, all lines on shared columns: the name, what it spent, a meter of its cache and the share, so every meter is
    as long as the others and the numbers stand in columns. */
+/* The name takes the room it needs, up to half the row: a model's name was cut to "GPT-6-…" for a meter's sake. */
 .stats-rows {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(44px, 76px) auto;
+  grid-template-columns: fit-content(50%) auto minmax(24px, 1fr) auto;
   column-gap: 12px;
   row-gap: 11px;
   padding-top: 14px;
@@ -3496,6 +3583,46 @@ button.thread-fork-name:focus-visible {
   font-weight: 600;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.stats-sub {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  margin: 4px 0 14px;
+  color: var(--fg-tertiary);
+  font-size: 12.5px;
+  line-height: 17px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A part of the total with its colour in the chart: a bar's own colour, or that colour under the cache's wash. */
+.stats-key {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.stats-key i {
+  position: relative;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 2.5px;
+  background: rgb(var(--c));
+}
+
+.stats-key.is-cached i::after {
+  position: absolute;
+  inset: 0;
+  background: var(--stats-wash);
+  content: '';
+}
+
+.stats-sub b {
+  color: var(--fg-secondary);
+  font-weight: 600;
 }
 
 .stats-row-value em {
@@ -4705,6 +4832,51 @@ h6.md-h {
   height: 15px;
 }
 
+/* Send now names itself under the pointer: its words open out to the right of the arrow as the button widens, and fold
+   back the same way. They come in by their colour, not by a move or a fade, which would snap at fractional scales. */
+.queued-tool.is-now {
+  grid-template-columns: 28px 0fr;
+  width: auto;
+  transition: grid-template-columns 0.4s var(--motion-easing), background-color 0.2s ease, color 0.2s ease;
+}
+
+.queued-tool.is-now:hover,
+.queued-tool.is-now:focus-visible {
+  grid-template-columns: 28px 1fr;
+}
+
+.queued-tool-label {
+  min-width: 0;
+  /* Cut by the width alone: the words are trimmed to their capitals, and their tails hang below. */
+  overflow-x: clip;
+  overflow-y: visible;
+}
+
+.queued-tool-label > span {
+  display: block;
+  padding-right: 10px;
+  color: transparent;
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  text-box: trim-both cap alphabetic;
+  transition: color 0.18s ease;
+}
+
+.queued-tool.is-now:hover .queued-tool-label > span,
+.queued-tool.is-now:focus-visible .queued-tool-label > span {
+  color: currentColor;
+  transition: color 0.3s ease 0.08s;
+}
+
+/* Sent now: the message is on its way, and the button steps back until the agent takes it. */
+.queued-tool.is-spent {
+  opacity: 0.35;
+  transition: opacity 0.2s ease;
+}
+
 .md-copy svg {
   grid-area: 1 / 1;
   width: 15px;
@@ -5843,7 +6015,10 @@ h6.md-h {
 }
 
 .ds-modes > button {
-  padding: 6px 14px;
+  display: inline-flex;
+  align-items: center;
+  height: 29px;
+  padding: 0 14px;
   border: 0;
   border-radius: 999px;
   outline: none;
@@ -5871,7 +6046,10 @@ h6.md-h {
 }
 
 .ds-done {
-  padding: 7px 16px;
+  display: inline-flex;
+  align-items: center;
+  height: 31px;
+  padding: 0 16px;
   border: 0;
   border-radius: 999px;
   outline: none;
@@ -5884,6 +6062,13 @@ h6.md-h {
 
 .ds-done:hover {
   opacity: 0.88;
+}
+
+/* The words in the bar's buttons stand in the middle by their capitals, not by the font's line, which has room for what
+   hangs below it and set them a pixel low. */
+.ds-word {
+  line-height: 1;
+  text-box: trim-both cap alphabetic;
 }
 
 .ds-body {
@@ -7105,8 +7290,82 @@ h6.md-h {
 /* Where a whole row answers the pointer, the row is what it meets: the marks over it let it through. */
 .dg-svg[data-kind="ledger"] .dg-layer:not(.is-back),
 .dg-svg[data-kind="ranges"] .dg-layer:not(.is-back),
-.dg-svg[data-kind="git"] .dg-layer:not(.is-back) {
+.dg-svg[data-kind="git"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="invoice"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="statement"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="entries"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="taccounts"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="reconcile"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="match"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="trial"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="report"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="tax"] .dg-layer:not(.is-back),
+.dg-svg[data-kind="aging"] .dg-layer:not(.is-back) {
   pointer-events: none;
+}
+
+/* Books: the number of an account set apart and quiet, the one sum to read set large, the signs of a worked tax in
+   their own column, where a line of a statement went as a dot, and debts darker the older they are. */
+.dg-books-code {
+  fill: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.dg-books-figure {
+  fill: var(--ink);
+  font-size: 20px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.dg-svg .is-rtl {
+  unicode-bidi: plaintext;
+}
+
+.dg-books-op {
+  fill: var(--ink-3);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dg-books-tag {
+  fill: rgb(var(--tone, var(--fg-rgb)));
+}
+
+.dg-books-tag.is-booked,
+.dg-books-tag:not([class*="t-"]) {
+  fill: var(--ink-3);
+}
+
+.dg-books-tag.is-pending {
+  fill: rgb(var(--warn-rgb));
+}
+
+.dg-books-gap {
+  stroke: var(--rule);
+  stroke-dasharray: 2 3;
+}
+
+/* Age reads as risk: money not yet due is grey, overdue money turns amber and then red the older it is. */
+.dg-books-age {
+  fill: rgba(var(--fg-rgb), 0.26);
+}
+
+.dg-books-age.is-a1 {
+  fill: rgba(var(--warn-rgb), 0.55);
+}
+
+.dg-books-age.is-a2 {
+  fill: rgb(var(--warn-rgb));
+}
+
+.dg-books-age.is-a3 {
+  fill: rgba(var(--danger-rgb), 0.7);
+}
+
+.dg-books-age.is-a4 {
+  fill: rgb(var(--danger-rgb));
 }
 
 /* Figures: a number to read, its unit beside it, and under it how it moved or how far it has come. */
@@ -9217,8 +9476,7 @@ h6.md-h {
   visibility: hidden;
 }
 
-.notes-pill-count,
-.notepad-count {
+.notes-pill-count {
   display: grid;
   place-items: center;
   min-width: 20px;
@@ -9233,533 +9491,12 @@ h6.md-h {
   font-variant-numeric: tabular-nums;
 }
 
-[data-theme="light"] :is(.notes-pill-count, .notepad-count) {
+[data-theme="light"] .notes-pill-count {
   color: rgb(255, 255, 255);
 }
 
-:is(.notes-pill-count, .notepad-count)[hidden] {
+.notes-pill-count[hidden] {
   display: none;
-}
-
-/* The panel the button grows into: the glass of the open search (the same fill, the same deep frost), so what is written
-   on it reads over anything. It stands on the button's own corner; its name is at its head, the cross that closes it in
-   the far corner, and under them the field a note is written in and the notes. */
-.notepad {
-  --glass-fill: linear-gradient(180deg, rgba(54, 54, 60, 0.65), rgba(38, 38, 42, 0.65));
-  --glass-rim: rgba(255, 255, 255, 0.14);
-  --glass-shade: 0 0 0 0 transparent;
-  --glass-backdrop: blur(34px) saturate(1.9) brightness(1.08);
-  --notepad-width: min(336px, calc(100vw - 16px));
-  --plate: rgba(255, 255, 255, 0.07);
-  --plate-over: rgba(255, 255, 255, 0.11);
-  position: fixed;
-  inset: auto;
-  width: var(--notepad-width);
-  height: auto;
-  margin: 0;
-  padding: 0;
-  overflow: clip;
-  border: 0;
-  border-radius: 24px;
-  box-shadow: 0 30px 80px rgba(0, 0, 0, calc(0.42 * var(--shadow))), 0 6px 18px rgba(0, 0, 0, calc(0.2 * var(--shadow)));
-  color: var(--fg-primary);
-}
-
-[data-theme="light"] .notepad {
-  --glass-backdrop: blur(34px) saturate(1.9) brightness(1.04);
-  --plate: rgba(60, 70, 90, 0.07);
-  --plate-over: rgba(60, 70, 90, 0.11);
-}
-
-/* Going, the glass no longer cuts what it held: the notes fade where they stand while it draws in to the button. */
-.notepad.is-closing {
-  overflow: visible;
-  pointer-events: none;
-}
-
-.notepad-title {
-  position: absolute;
-  top: 16px;
-  left: 20px;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 22px;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  transform-origin: 0 0;
-  pointer-events: none;
-}
-
-/* The button's own name, on its way to the panel's head: seen only while the two change places. */
-.notepad-title.is-ghost {
-  opacity: 0;
-}
-
-.notepad-corner {
-  position: absolute;
-  top: 13px;
-  right: 13px;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-}
-
-.notepad-corner > * {
-  grid-area: 1 / 1;
-}
-
-/* Open, the disc has given way to the cross; it is seen only on the way. */
-.notepad-count {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.notepad-close {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  outline: none;
-  background: none;
-  color: rgba(var(--fg-rgb), 0.75);
-  cursor: pointer;
-  transition: background-color 0.2s ease, color 0.2s ease;
-}
-
-.notepad-close:hover {
-  background: var(--plate-over);
-  color: var(--fg-primary);
-}
-
-.notepad-close:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
-}
-
-.notepad-close svg {
-  width: 16px;
-  height: 16px;
-}
-
-/* What the panel holds keeps the panel's full width while the glass is still growing, so nothing in it is laid out anew. */
-.notepad-body {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  width: var(--notepad-width);
-  padding: 54px 10px 10px;
-}
-
-.notepad-hint {
-  display: none;
-  margin: 6px 10px 8px;
-  color: rgba(var(--fg-rgb), 0.55);
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 17px;
-}
-
-.notepad.is-empty .notepad-hint {
-  display: block;
-}
-
-/* The field a note is written in: a plate with a plus at its head, the first line of the list. */
-.notepad .notepad-form {
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  padding: 5px 6px 5px 13px;
-  border-radius: 16px;
-  background: var(--plate);
-  box-shadow: inset 0 0 0 1px rgba(var(--fg-rgb), 0.05);
-  transition: background-color 0.2s ease, box-shadow 0.2s ease;
-}
-
-.notepad .notepad-form::before {
-  content: "";
-  flex: none;
-  width: 14px;
-  height: 14px;
-  background: rgba(var(--fg-rgb), 0.55);
-  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'><path d='M7 2v10M2 7h10'/></svg>") center / contain no-repeat;
-}
-
-.notepad .notepad-form:focus-within {
-  background: var(--plate-over);
-  box-shadow: inset 0 0 0 1px rgba(var(--fg-rgb), 0.12);
-}
-
-.notepad .notepad-input {
-  padding: 6px 4px 6px 0;
-  font-size: 14px;
-}
-
-.notepad .notepad-input::placeholder {
-  color: rgba(var(--fg-rgb), 0.45);
-}
-
-.notepad .notepad-pane::before {
-  display: none;
-}
-
-.notepad .notepad-pane > .notepad-scrollbar {
-  top: 6px;
-  right: -7px;
-  bottom: 6px;
-}
-
-/* Five notes show whole; with more, the list scrolls. */
-.notepad .notepad-scroll {
-  max-height: min(284px, calc(var(--notepad-room, 520px) - 140px));
-  padding: 0;
-}
-
-.notepad .notepad-list {
-  gap: 6px;
-}
-
-/* A note on its plate: the ring that ticks it off, the note in strong type, and under it when it was written and whose
-   hand wrote it. */
-.notepad .notepad-item {
-  grid-template-columns: 40px minmax(0, 1fr) 34px;
-  align-items: center;
-  min-height: 52px;
-  padding: 7px 2px 7px 2px;
-  border-radius: 16px;
-  background: var(--plate);
-  transition: background-color 0.2s ease;
-}
-
-.notepad .notepad-item:hover {
-  background: var(--plate-over);
-}
-
-.notepad .notepad-tick {
-  justify-self: center;
-  color: rgba(var(--fg-rgb), 0.5);
-}
-
-.notepad-main {
-  min-width: 0;
-}
-
-.notepad .notepad-text {
-  padding: 0 4px;
-  border-radius: 6px;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 19px;
-}
-
-.notepad-meta {
-  padding: 0 4px;
-  overflow: hidden;
-  color: rgba(var(--fg-rgb), 0.5);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 17px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.notepad .notepad-item.is-agent .notepad-by {
-  display: none;
-}
-
-.notepad .notepad-remove {
-  margin-top: 0;
-  border-radius: 50%;
-}
-
-/* The row a new note is written in, at the top of the sheet: it stays where it is while the notes gather under it. */
-.notepad-form {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  min-height: 44px;
-  padding: 6px 6px 6px 16px;
-}
-
-.notepad-input {
-  flex: 1;
-  min-width: 0;
-  max-height: 128px;
-  margin: 0;
-  padding: 6px 6px 6px 0;
-  border: 0;
-  outline: none;
-  resize: none;
-  background: none;
-  color: var(--fg-primary);
-  font: inherit;
-  font-size: 14.5px;
-  font-weight: 500;
-  line-height: 20px;
-  field-sizing: content;
-  scrollbar-width: none;
-}
-
-.notepad-input::placeholder {
-  color: rgba(var(--fg-rgb), 0.36);
-}
-
-/* The arrow that keeps the note comes in once there is something to keep. */
-.notepad-add {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  margin: 3px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  outline: none;
-  background: rgb(var(--composer-accent-rgb));
-  color: rgb(var(--composer-on-accent-rgb));
-  cursor: pointer;
-  transition: opacity 0.2s ease, scale 0.45s cubic-bezier(0.34, 1.45, 0.64, 1);
-}
-
-.notepad-add:disabled {
-  opacity: 0;
-  scale: 0.6;
-  pointer-events: none;
-  transition: opacity 0.15s ease, scale 0.2s ease;
-}
-
-.notepad-add:focus-visible {
-  box-shadow: 0 0 0 2px var(--composer-bg), 0 0 0 4px var(--focus-ring);
-}
-
-.notepad-add svg {
-  width: 13px;
-  height: 13px;
-}
-
-/* The notes, under a hairline; an empty notepad has neither. The scrollbar runs beside the list only. */
-.notepad-pane {
-  position: relative;
-}
-
-.notepad.is-empty .notepad-pane {
-  display: none;
-}
-
-.notepad-pane::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 14px;
-  left: 14px;
-  height: 1px;
-  background: rgba(var(--fg-rgb), 0.07);
-}
-
-.notepad-pane > .notepad-scrollbar {
-  top: 6px;
-  right: 1px;
-  bottom: 14px;
-}
-
-/* The list takes what room there is under the button, down to a little above the window's edge. */
-.notepad-scroll {
-  max-height: clamp(84px, calc(var(--notepad-room, 520px) - 210px), 320px);
-  padding: 5px 6px 8px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: none;
-}
-
-.notepad-scroll::-webkit-scrollbar {
-  display: none;
-}
-
-/* Where the list goes on past its edge, the notes fade out there instead of being cut. */
-.notepad-scroll.is-cut-top {
-  mask-image: linear-gradient(transparent, #000 18px);
-}
-
-.notepad-scroll.is-cut-bottom {
-  mask-image: linear-gradient(#000 calc(100% - 22px), transparent);
-}
-
-.notepad-scroll.is-cut-top.is-cut-bottom {
-  mask-image: linear-gradient(transparent, #000 18px, #000 calc(100% - 22px), transparent);
-}
-
-/* Rows come into place when the notes open; clipped, a row on its way never makes the list look longer than it is. */
-.notepad-list {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  padding: 0;
-  overflow: clip;
-  list-style: none;
-}
-
-.notepad-item {
-  display: grid;
-  grid-template-columns: 32px minmax(0, 1fr) 30px;
-  align-items: start;
-  border-radius: 12px;
-}
-
-.notepad-tick {
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  outline: none;
-  background: none;
-  color: rgba(var(--fg-rgb), 0.36);
-  cursor: pointer;
-  transition: color 0.2s ease;
-}
-
-.notepad-tick:hover {
-  color: rgba(var(--fg-rgb), 0.7);
-}
-
-.notepad-tick:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
-}
-
-.notepad-tick svg {
-  width: 20px;
-  height: 20px;
-  overflow: visible;
-}
-
-/* Ticked off, the ring fills and the tick is drawn into it. */
-.notepad-tick .tick-fill {
-  fill: rgb(var(--composer-accent-rgb));
-  transform: scale(0);
-  transform-origin: 10px 10px;
-  transition: transform 0.3s ease;
-}
-
-.notepad-tick .tick-check {
-  stroke: rgb(var(--composer-on-accent-rgb));
-  stroke-dasharray: 1;
-  stroke-dashoffset: 1;
-  transition: stroke-dashoffset 0.2s ease;
-}
-
-.notepad-item.is-done .tick-fill {
-  transform: none;
-  transition: transform 0.5s cubic-bezier(0.34, 1.45, 0.64, 1);
-}
-
-.notepad-item.is-done .tick-check {
-  stroke-dashoffset: 0;
-  transition: stroke-dashoffset 0.32s var(--motion-easing) 0.14s;
-}
-
-/* A note the agent has brought up and that still waits for the user's word. */
-.notepad-item.is-reminded .notepad-tick {
-  color: rgb(var(--warn-rgb));
-}
-
-.notepad-text {
-  min-width: 0;
-  padding: 6px 4px;
-  border-radius: 8px;
-  outline: none;
-  font-size: 14.5px;
-  font-weight: 500;
-  line-height: 20px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  cursor: text;
-  transition: color 0.3s ease, background-color 0.2s ease;
-}
-
-.notepad-text:focus {
-  background: rgba(var(--fg-rgb), 0.05);
-}
-
-.notepad-item.is-done .notepad-text {
-  color: rgba(var(--fg-rgb), 0.38);
-  text-decoration: line-through;
-  text-decoration-color: rgba(var(--fg-rgb), 0.26);
-}
-
-.notepad-by,
-.notepad-remove {
-  grid-area: 1 / 3;
-  justify-self: center;
-}
-
-/* A small ghost marks a note the agent wrote down; under the pointer it gives way to the cross. */
-.notepad-by {
-  display: none;
-  width: 13px;
-  height: 14px;
-  margin-top: 9px;
-  color: rgba(var(--fg-rgb), 0.3);
-  transition: opacity 0.2s ease;
-}
-
-.notepad-item.is-agent .notepad-by {
-  display: block;
-}
-
-.notepad-by .glyph {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.notepad-by .glyph-ghost-eye {
-  fill: var(--composer-bg);
-}
-
-.notepad-remove {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  margin-top: 2px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-  outline: none;
-  background: transparent;
-  color: var(--fg-secondary);
-  opacity: 0;
-  cursor: pointer;
-  transition: opacity 0.2s ease, background-color 0.2s ease, color 0.2s ease;
-}
-
-.notepad-remove svg {
-  width: 15px;
-  height: 15px;
-}
-
-.notepad-remove:hover {
-  background: var(--control-hover-bg);
-  color: var(--fg-primary);
-}
-
-.notepad-remove:focus-visible {
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
-}
-
-.notepad-item:hover .notepad-remove,
-.notepad-item:focus-within .notepad-remove {
-  opacity: 1;
-}
-
-.notepad-item:hover .notepad-by,
-.notepad-item:focus-within .notepad-by {
-  opacity: 0;
 }
 
 .composer {
@@ -10205,6 +9942,12 @@ h6.md-h {
   transition-duration: 0.2s;
 }
 
+/* A prediction of several lines is gone before the field shrinks from under it: fading as slowly as the field went
+   down, its lower lines were cut off by the field's edge on the way, and the composer looked to jerk. */
+.composer-field.is-predicted.has-value .composer-placeholder {
+  transition-duration: 0.1s;
+}
+
 .scrollbar {
   position: absolute;
   top: 0;
@@ -10268,13 +10011,17 @@ h6.md-h {
   min-width: 0;
 }
 
+/* Only the shield: which mode is on shows by its sign, and its name is in the menu it opens and in its label. The room
+   it gave back goes to the model's name, and the quick chat's narrow composer needs it most. */
 .composer-mode {
   anchor-name: --mode;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
+  width: var(--composer-button-size);
   height: var(--composer-button-size);
-  padding: 0 12px 0 10px;
+  padding: 0;
   overflow: hidden;
   border: 0;
   border-radius: calc(var(--composer-button-size) / 2);
@@ -10297,9 +10044,7 @@ h6.md-h {
 /* The words stand by their capitals, as the signs beside them do by their middle: centred whole, with room for what
    hangs below the line, they stood a pixel lower than the shield and the plus. */
 .composer-mode-label {
-  text-box: trim-both cap alphabetic;
-  /* Keep rasterised capitals inside the clipping box while the composer moves. */
-  padding-block: .3em;
+  display: none;
 }
 
 .composer-mode:hover {
@@ -10311,11 +10056,12 @@ h6.md-h {
   box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
+/* A step larger than the other signs: a shield's ink is narrower than a plus's, and at the same size looked smaller. */
 .composer-mode-icons {
   position: relative;
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 
 .composer-mode[data-mode="full"] .composer-mode-icons {
@@ -12021,6 +11767,231 @@ h6.md-h {
   padding: 14px 0;
 }
 
+/* Settings → Providers: the services stand in a grid by their marks, each with its name and a word under it, what it
+   takes or, once connected, how many models it gives. A pick turns the page into that service: its mark grows into the
+   head of the page, the fields come in under it, and the way back stands above. */
+.settings-providers {
+  position: relative;
+  margin-top: 18px;
+}
+
+/* What a pick leaves, held a moment where it stood while it melts (settings.js, service). */
+.settings-providers .provider-ghost {
+  position: absolute;
+  z-index: 0;
+  margin: 0;
+  pointer-events: none;
+}
+
+.settings-providers .provider,
+.settings-providers .provider + .provider {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+
+.provider-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0 -14px;
+}
+
+.provider-grid[hidden],
+.provider-cell[hidden],
+.provider-back[hidden] {
+  display: none;
+}
+
+.provider-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 16px 14px 15px;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.2s ease, transform 0.25s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.provider-cell:hover {
+  background: rgba(var(--fg-rgb), 0.045);
+}
+
+.provider-cell:active {
+  transform: scale(0.97);
+}
+
+.provider-cell:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.provider-mark {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  color: var(--brand, var(--fg-primary));
+  transform-origin: 0 0;
+}
+
+.provider-mark svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.provider-cell .provider-mark {
+  margin-bottom: 14px;
+}
+
+/* Two services share OpenCode's mark: the subscription's carries a small "Go". */
+.provider-tag {
+  position: absolute;
+  right: -10px;
+  bottom: -6px;
+  padding: 1.5px 3.5px 2px;
+  border-radius: 5px;
+  background: rgb(var(--fg-rgb));
+  color: var(--composer-bg);
+  font: 700 8.5px/1 var(--font);
+  letter-spacing: 0.02em;
+}
+
+.provider-mark.is-big .provider-tag {
+  right: -14px;
+  bottom: -8px;
+  font-size: 11px;
+}
+
+.provider-cell-name {
+  max-width: 100%;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 19px;
+}
+
+.provider-cell-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-top: 2px;
+  color: var(--fg-secondary);
+  font-size: 12.5px;
+  line-height: 17px;
+}
+
+.provider-led {
+  display: none;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgb(var(--success-rgb));
+}
+
+.provider-cell.is-on .provider-cell-sub {
+  color: rgb(var(--success-rgb));
+}
+
+.provider-cell.is-on .provider-led {
+  display: block;
+}
+
+.provider-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: -6px;
+  padding: 4px 10px 4px 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: color 0.2s ease, background-color 0.2s ease, transform 0.25s cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.provider-back:hover {
+  background: rgba(var(--fg-rgb), 0.045);
+  color: var(--fg-primary);
+}
+
+.provider-back:active {
+  transform: scale(0.96);
+}
+
+.provider-back:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.provider-back-chev {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.provider-hero {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin: 18px 0;
+}
+
+.provider-mark.is-big {
+  width: 46px;
+  height: 46px;
+}
+
+.provider-hero-text {
+  min-width: 0;
+}
+
+.provider-title {
+  margin: 0;
+  font: 300 27px/1.15 "OpenGhost Display", var(--font);
+  letter-spacing: -0.01em;
+}
+
+.provider-sub {
+  margin: 4px 0 0;
+  color: var(--fg-secondary);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.provider-word {
+  transition: color 0.3s ease;
+}
+
+.provider-word.is-on {
+  color: rgb(var(--success-rgb));
+}
+
+.settings-providers .provider-hero + .settings-row {
+  border-top: 1px solid rgba(var(--fg-rgb), 0.07);
+}
+
+@media (max-width: 640px) {
+  .provider-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* Settings → Usage. On top a card with the periods, each split by provider in its color, and a column for each of the last
    30 days; then a section for every provider in use. */
 .usage-summary {
@@ -12749,6 +12720,28 @@ h6.md-h {
   font-family: var(--mono-font);
   font-size: 13px;
   transition: box-shadow 0.2s ease;
+}
+
+@media (max-width: 640px) {
+  .settings {
+    --settings-nav: 152px;
+    width: calc(100% - 20px);
+    height: calc(100% - 24px);
+  }
+  .provider .settings-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .provider .settings-control {
+    align-items: stretch;
+  }
+  .provider .settings-key-box,
+  .provider .settings-key {
+    width: 100%;
+  }
+  .provider .settings-status {
+    text-align: left;
+  }
 }
 
 /* The eye inside the field's end shows the key for a check; it is there only once the field holds one. */
@@ -16094,6 +16087,8 @@ button.attachment-text {
   width: 52px;
   height: 52px;
   margin: -8px 0 0 -16px;
+  /* The press squeezes the arrow toward its tip, where it clicks. */
+  transform-origin: 16px 8px;
   pointer-events: none;
 }
 
@@ -16278,14 +16273,6 @@ button.attachment-text {
   .general-drop svg,
   .theme-frame,
   .theme-check,
-  .notepad-veil,
-  .notepad-glyph,
-  .notepad-tick .tick-fill,
-  .notepad-tick .tick-check,
-  .notepad-item.is-done .tick-fill,
-  .notepad-item.is-done .tick-check,
-  .notepad-add,
-  .notepad-add:disabled,
   .top-tools,
   .thread-note-go,
   .thread-note-label,
@@ -19072,6 +19059,14 @@ html[data-theme="light"] .settings {
   transition: opacity 0.3s ease, scale 0.5s cubic-bezier(0.34, 1.5, 0.64, 1);
 }
 
+.routines-pill.is-compact {
+  padding-right: 9px;
+}
+
+.routines-pill.is-compact .routines-pill-label {
+  display: none;
+}
+
 /* Where there is no browser's button (the quick chat), the routines' one takes its corner. */
 .main:not(:has(> .browser-tools > :not([hidden]))) .routines-pill {
   right: calc(var(--toggle-inset) + 4px);
@@ -19166,6 +19161,22 @@ html[data-theme="light"] .settings {
     padding-top: 0;
     padding-bottom: 0;
     text-box: trim-both cap alphabetic;
+  }
+}
+
+/* On those screens the notes' number still stood half a pixel to a pixel low (an odd height of figures in an even disc
+   has no middle, and the line is placed in whole pixels): raised by a bottom padding, it stands half a pixel high
+   instead, where the eye takes a figure in a disc to be in its middle. At 125% the number already stands right there.
+   Measured on the real button from 100% to 185% (countfix). */
+@media (max-resolution: 1.89dppx) {
+  html .notes-pill .notes-pill-count {
+    padding-bottom: 0.7px;
+  }
+}
+
+@media (min-resolution: 1.2dppx) and (max-resolution: 1.3dppx) {
+  html .notes-pill .notes-pill-count {
+    padding-bottom: 0.5px;
   }
 }
 
@@ -22106,7 +22117,7 @@ html:not([data-theme="light"]) .skill-page-key {
 }
 
 .composer-mode {
-  min-width: 0;
+  flex: none;
 }
 
 /* The plus and the mode keep their room: the model's name gives it. Even a fraction of a pixel taken from the mode's
@@ -24133,4 +24144,1418 @@ html:not([data-theme="light"]) .tour :is([data-mark="x"], [data-mark="steam"], [
 }
 .chart-note:empty {
   display: none;
+}
+
+/* ---- Economy (economy.js, economy-arc.js): the composer's button and the arc it opens to.
+   The button is the arc made small, its knob where the chat's size stands. The arc comes up under the model menu's veil:
+   a thick track bent over the top, a dot at each size, a white knob; the track fills behind the knob with the colour of
+   that place (--economy-tint, amber to green); the size stands in the middle, what it means under the arc. */
+.composer-economy {
+  --icon-button-size: var(--composer-button-size);
+  --icon-size: var(--composer-icon-size);
+  --icon-stroke: 6;
+  --icon-rgb: var(--composer-fg-rgb);
+  --icon-hover-rgb: var(--composer-accent-rgb);
+  --icon-opacity: 1;
+  --icon-hover-opacity: 1;
+  --icon-disabled-opacity: 0.3;
+}
+
+.composer-economy[expanded] {
+  --icon-rgb: var(--composer-accent-rgb);
+}
+
+/* The mode's shield and the economy's arc in one capsule of the top capsule's plain frosted glass (.top-tools): two
+   settings of the chat side by side, each still opening its own menu. Under the pointer a sign only brightens: a disc
+   in so low a capsule all but filled it. While either menu is open the capsule is gone, glass and all. It comes back out
+   of a blur as the menu starts to close, so it stands ready where the shield or the knob flies home: it neither moves nor
+   grows meanwhile, or the sign would land beside its place and jump into it. */
+.composer-pair {
+  --pair-button: calc(var(--composer-button-size) - 4px);
+  --glass-fill: linear-gradient(180deg, rgba(54, 54, 60, 0.65), rgba(38, 38, 42, 0.65));
+  --glass-rim: rgba(255, 255, 255, 0.16);
+  --glass-shade: 0 0 0 0 transparent;
+  --glass-backdrop: blur(5px) saturate(1.5) brightness(1.06);
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: var(--composer-button-size);
+  padding: 2px 6px;
+  transition: opacity 0.38s ease, filter 0.38s ease;
+}
+
+.composer-pair:has(> .composer-mode[aria-expanded="true"]),
+.composer-pair:has(> .composer-economy[expanded]) {
+  opacity: 0;
+  filter: blur(4px);
+  pointer-events: none;
+  transition: opacity 0.16s ease, filter 0.2s ease;
+}
+
+[data-theme="light"] .composer-pair {
+  --glass-fill: linear-gradient(180deg, rgba(255, 255, 255, 0.65), rgba(250, 251, 253, 0.65));
+  --glass-rim: rgba(20, 30, 60, 0.1);
+  --glass-backdrop: blur(5px) saturate(1.4) brightness(1.02);
+}
+
+.composer-pair:not(:has(> :not([hidden]))) {
+  display: none;
+}
+
+.composer-pair > .composer-mode {
+  width: var(--pair-button);
+  height: var(--pair-button);
+  border-radius: 50%;
+}
+
+.composer-pair > .composer-economy {
+  --icon-button-size: var(--pair-button);
+  --icon-button-radius: 50%;
+}
+
+.composer-pair > .composer-mode:hover {
+  background: transparent;
+}
+
+/* Back from the menu, the shield is there at once: the menu's own has just landed in its place (mode-picker.js, home). */
+.composer-mode:not(.is-away) {
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-pair,
+  .composer-pair:has(> .composer-mode[aria-expanded="true"]),
+  .composer-pair:has(> .composer-economy[expanded]) {
+    filter: none;
+    transition: opacity 0.2s ease;
+  }
+}
+
+.economy-stage {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: rgb(var(--composer-accent-rgb));
+  user-select: none;
+  --economy-track: rgba(var(--composer-fg-rgb), 0.16);
+  --economy-dot: rgba(var(--composer-fg-rgb), 0.42);
+  --economy-dot-under: rgba(0, 0, 0, 0.22);
+  --economy-knob-shadow: 0 1px 2px rgba(0, 0, 0, 0.28), 0 6px 18px rgba(0, 0, 0, 0.32);
+  --economy-scrim: rgba(18, 18, 18, 0.62);
+}
+
+[data-theme="light"] .economy-stage {
+  --economy-track: rgba(0, 0, 0, 0.09);
+  --economy-dot: rgba(0, 0, 0, 0.28);
+  --economy-dot-under: rgba(0, 0, 0, 0.2);
+  --economy-knob-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 6px 16px rgba(0, 0, 0, 0.16);
+  --economy-scrim: rgba(250, 250, 250, 0.66);
+}
+
+.economy-stage::backdrop {
+  background: none;
+}
+
+.economy-veil {
+  position: absolute;
+  inset: 0;
+}
+
+.economy-arc {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.economy-track,
+.economy-fill {
+  fill: none;
+  stroke-width: 26;
+  stroke-linecap: round;
+}
+
+.economy-track {
+  stroke: var(--economy-track);
+}
+
+.economy-fill {
+  stroke: var(--economy-tint, transparent);
+}
+
+.economy-dot {
+  fill: var(--economy-dot);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: fill 0.25s ease;
+}
+
+.economy-dot.is-under {
+  fill: var(--economy-dot-under);
+}
+
+.economy-dot.is-covered {
+  opacity: 0;
+}
+
+.economy-stops {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.economy-stop {
+  position: absolute;
+  translate: 0 -50%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: rgba(var(--composer-fg-rgb), 0.5);
+  font: 500 11px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: color 0.25s ease;
+}
+
+.economy-stop:hover {
+  color: rgba(var(--composer-fg-rgb), 0.8);
+}
+
+.economy-stop.is-here {
+  color: rgb(var(--composer-accent-rgb));
+  font-weight: 650;
+}
+
+.economy-slider {
+  position: absolute;
+  inset: 0;
+  outline: none;
+  pointer-events: none;
+}
+
+/* A bead of glass in the track (.glass-lens, liquid-glass.js), a little narrower than it: the track's colour shows
+   through it bent and lightened, never as a flat disc of colour, and a rim of light round its top and a shade under
+   its bottom edge make it stand out of the track as a drop of convex glass does. */
+.economy-knob {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  cursor: grab;
+  --glass-backdrop: blur(0.6px) saturate(0.7) brightness(1.35);
+  --glass-fill: radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.62), rgba(255, 255, 255, 0.16) 46%, rgba(255, 255, 255, 0.06) 72%);
+  --glass-rim: linear-gradient(170deg, rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.25) 45%, rgba(0, 0, 0, 0.28));
+  --glass-shade: inset 0 -1.5px 2px rgba(0, 0, 0, 0.22), inset 0 1px 1px rgba(255, 255, 255, 0.55);
+  --glass-drop: 0 1.5px 4px rgba(0, 0, 0, 0.38);
+}
+
+.economy-stage:active .economy-knob {
+  cursor: grabbing;
+}
+
+.economy-slider:focus-visible .economy-knob {
+  outline: 2px solid var(--focus-ring, rgba(255, 255, 255, 0.35));
+  outline-offset: 3px;
+}
+
+.economy-words {
+  position: absolute;
+  z-index: 1;
+  width: 280px;
+  transform: translate(0, -50%);
+  text-align: left;
+  pointer-events: none;
+}
+
+.economy-value {
+  height: 34px;
+  overflow: visible;
+  font: 650 28px/34px var(--font);
+  letter-spacing: -0.025em;
+  color: rgb(var(--composer-accent-rgb));
+  font-variant-numeric: tabular-nums;
+}
+
+.economy-value span {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.economy-words.is-narrow .economy-value {
+  height: 28px;
+  font-size: 22px;
+  line-height: 28px;
+}
+
+.economy-words.is-narrow .economy-about {
+  font-size: 12px;
+}
+
+.economy-words.is-narrow .economy-saving {
+  font-size: 13px;
+}
+
+/* What is behind the words under the arc (the ghost of an empty chat, a picture) is quietened under them. */
+.economy-words::before {
+  content: "";
+  position: absolute;
+  inset: -40px -70px;
+  z-index: -1;
+  background: radial-gradient(closest-side, var(--economy-scrim), transparent);
+  pointer-events: none;
+}
+
+.economy-about,
+.economy-saving {
+  position: relative;
+  margin: 0;
+  max-width: 280px;
+  text-wrap: pretty;
+}
+
+.economy-about {
+  margin-top: 6px;
+  min-height: 2.8em;
+  font: 500 12px/1.4 var(--font);
+  color: rgba(var(--composer-fg-rgb), 0.62);
+}
+
+.economy-saving {
+  margin-top: 6px;
+  min-height: 1.4em;
+  font: 650 13px/1.4 var(--font);
+  color: rgb(var(--composer-accent-rgb));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .economy-dot,
+  .economy-stop {
+    transition: none;
+  }
+}
+
+/* ---- What's new (whats-new.js): once after an update, a small window as the settings are, coming and going as they do.
+   The new features each as a picture with a few words beside it, the smaller changes a line each with its sign
+   (change-icons.js); the list scrolls inside when the window is short. */
+.news {
+  user-select: none;
+  position: fixed;
+  inset: 0;
+  width: min(540px, 100% - 48px);
+  max-width: none;
+  height: fit-content;
+  max-height: min(800px, 100% - 40px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: rgb(0, 0, 0);
+  border-radius: calc(var(--chat-radius) + var(--chat-gap));
+  box-shadow: var(--contour), 0 24px 64px rgba(0, 0, 0, calc(0.45 * var(--shadow)));
+  color: var(--fg-primary);
+  opacity: 0;
+  transform: scale(1.06);
+  filter: blur(12px);
+  transition: opacity 0.11s ease-out, transform 0.11s ease-out, filter 0.11s ease-out, overlay 0.11s allow-discrete, display 0.11s allow-discrete;
+}
+
+[data-theme="light"] .news {
+  background: rgb(255, 255, 255);
+  box-shadow: 0 0 0 1px rgba(30, 48, 88, 0.18), 0 24px 64px rgba(0, 0, 0, calc(0.45 * var(--shadow)));
+}
+
+.news[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  opacity: 1;
+  transform: none;
+  filter: none;
+  transition: opacity 0.133s cubic-bezier(0.37, 0, 0.63, 1), transform 0.133s cubic-bezier(0.37, 0, 0.63, 1), filter 0.133s cubic-bezier(0.37, 0, 0.63, 1), overlay 0.133s allow-discrete, display 0.133s allow-discrete;
+}
+
+@starting-style {
+  .news[open] {
+    opacity: 0;
+    transform: scale(1.09, 0.96);
+    filter: blur(5px);
+  }
+}
+
+.news:focus {
+  outline: none;
+}
+
+.news::backdrop {
+  background: transparent;
+  transition: background-color 0.11s ease-out, overlay 0.11s allow-discrete, display 0.11s allow-discrete;
+}
+
+.news[open]::backdrop {
+  background: var(--backdrop);
+  transition: background-color 0.133s cubic-bezier(0.37, 0, 0.63, 1), overlay 0.133s allow-discrete, display 0.133s allow-discrete;
+}
+
+@starting-style {
+  .news[open]::backdrop {
+    background: transparent;
+  }
+}
+
+.news-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 24px 28px 16px;
+}
+
+.news-app {
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+
+.news-title {
+  margin: 0;
+  font: 700 22px/1.2 var(--font);
+  letter-spacing: -0.01em;
+}
+
+.news-version {
+  margin-top: 2px;
+  color: var(--fg-tertiary);
+  font: 500 13px/1.3 var(--font);
+  font-variant-numeric: tabular-nums;
+}
+
+.news-list {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  padding: 2px 28px 6px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+/* A new feature: its picture, and beside it what it is and what it is for. */
+.news-feature {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 18px;
+}
+
+.news-picture {
+  display: block;
+  width: 132px;
+  height: 84px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: rgba(var(--fg-rgb), 0.05);
+  box-shadow: 0 0 0 1px rgba(var(--fg-rgb), 0.08);
+}
+
+.news-shot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+[data-theme="light"] .news-shot.is-dark,
+:root:not([data-theme="light"]) .news-shot.is-light {
+  display: none;
+}
+
+.news-name {
+  margin: 0 0 4px;
+  font: 650 15.5px/1.3 var(--font);
+}
+
+.news-text {
+  margin: 0;
+  color: var(--fg-secondary);
+  font: 400 13px/1.42 var(--font);
+}
+
+.news-more {
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(var(--fg-rgb), 0.08);
+  color: var(--fg-tertiary);
+  font: 600 12px/1 var(--font);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.news-changes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 22px;
+  margin-top: -4px;
+}
+
+/* A smaller change: its sign, what changed, and under it a line of what that means. */
+.news-change {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+}
+
+.news-sign {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: var(--fg-secondary);
+}
+
+.news-sign .change-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.news-change-words {
+  display: grid;
+  gap: 2px;
+  padding-top: 1px;
+}
+
+.news-change-name {
+  color: var(--fg-primary);
+  font: 600 13.5px/1.3 var(--font);
+}
+
+.news-change-text {
+  color: var(--fg-tertiary);
+  font: 400 12.5px/1.35 var(--font);
+}
+
+.news-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 28px 22px;
+}
+
+.news-all {
+  color: var(--fg-tertiary);
+  font: 500 13px/1 var(--font);
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.news-all:hover {
+  color: var(--fg-primary);
+}
+
+.news-ok {
+  min-width: 120px;
+  height: 36px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 18px;
+  outline: none;
+  background: var(--fg-primary);
+  color: var(--app-bg);
+  font: 600 14px/1 var(--font);
+  cursor: pointer;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.news-ok:hover {
+  opacity: 0.88;
+}
+
+.news-ok:active {
+  transform: scale(0.97);
+}
+
+.news-ok:focus-visible {
+  box-shadow: 0 0 0 2px var(--app-bg), 0 0 0 4px var(--focus-ring);
+}
+
+/* The user's notes beside a chat (notepad.js): one panel of the notes' glass, its corner on the button's corner. It holds
+   two views laid out at their own sizes, the gallery of the notes and a note open, and changes its height between them
+   around its corner without moving (the view's own height never follows the glass while it grows, so nothing in it is
+   laid out anew). */
+.notepad {
+  --notepad-width: min(560px, calc(100vw - 16px));
+  --paper: rgba(255, 255, 255, 0.055);
+  --paper-rim: rgba(255, 255, 255, 0.09);
+  --soft: rgba(var(--fg-rgb), 0.58);
+  --faint: rgba(var(--fg-rgb), 0.4);
+  --accent: 255, 204, 0;
+  --plate: rgba(255, 255, 255, 0.07);
+  --plate-over: rgba(255, 255, 255, 0.12);
+  position: fixed;
+  inset: auto;
+  width: var(--notepad-width);
+  height: 300px;
+  margin: 0;
+  padding: 0;
+  overflow: clip;
+  border: 0;
+  border-radius: 24px;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, calc(0.42 * var(--shadow))), 0 6px 18px rgba(0, 0, 0, calc(0.2 * var(--shadow)));
+  color: var(--fg-primary);
+  font-size: 14px;
+}
+
+[data-theme="light"] .notepad {
+  --paper: rgb(255, 255, 255);
+  --paper-rim: rgba(20, 30, 60, 0.1);
+  --accent: 214, 152, 0;
+  --plate: rgba(60, 70, 90, 0.07);
+  --plate-over: rgba(60, 70, 90, 0.12);
+}
+
+.notepad.is-closing {
+  pointer-events: none;
+}
+
+.notepad-view {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  width: var(--notepad-width);
+}
+
+.notepad-view[hidden] {
+  display: none;
+}
+
+/* The head: the name at the left (or the way back), the tools at the right. */
+.notepad-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 58px;
+  padding: 0 12px 0 20px;
+}
+
+.notepad-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-right: auto;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.notepad-total {
+  color: var(--faint);
+  font-weight: 500;
+}
+
+.notepad-tool {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  outline: none;
+  background: transparent;
+  color: rgba(var(--fg-rgb), 0.78);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.notepad-tool svg {
+  width: 20px;
+  height: 20px;
+}
+
+.notepad-tool .glyph {
+  width: 22px;
+  height: 22px;
+}
+
+.notepad-tool:hover {
+  background: var(--plate);
+  color: var(--fg-primary);
+}
+
+.notepad-tool:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
+.notepad-tool.is-on {
+  background: var(--plate-over);
+  color: var(--fg-primary);
+}
+
+.notepad-tool.is-accent {
+  color: rgb(var(--accent));
+}
+
+.notepad-done.is-on {
+  color: rgb(var(--accent));
+}
+
+/* The bin asks once more: it turns red until it is pressed again or the moment passes. */
+.notepad-bin.is-armed {
+  background: rgba(255, 69, 58, 0.16);
+  color: rgb(255, 99, 88);
+}
+
+.notepad-aa-word {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1;
+}
+
+.notepad-gap {
+  width: 1px;
+  height: 18px;
+  margin: 0 6px;
+  background: rgba(var(--fg-rgb), 0.12);
+}
+
+.notepad-seg {
+  display: flex;
+  gap: 2px;
+  margin-right: 6px;
+  padding: 2px;
+  border-radius: 12px;
+  background: var(--plate);
+}
+
+.notepad-seg .notepad-tool {
+  width: 32px;
+  height: 30px;
+  border-radius: 9px;
+}
+
+.notepad-back {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  margin: 0 auto 0 -10px;
+  padding: 0 10px 0 4px;
+  border: 0;
+  border-radius: 10px;
+  outline: none;
+  background: transparent;
+  color: rgb(var(--accent));
+  font: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.notepad-back svg {
+  width: 22px;
+  height: 22px;
+}
+
+.notepad-back:hover {
+  background: var(--plate);
+}
+
+.notepad-back:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
+/* What a view holds scrolls under its head; the scrollbar runs beside it. */
+.notepad .notepad-pane {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.notepad .notepad-scroll {
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.notepad .notepad-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.notepad .notepad-pane > .notepad-scrollbar {
+  top: 4px;
+  right: 3px;
+  bottom: 10px;
+}
+
+/* Once a view holds more than fits, its words fade out at the top and the bottom as the sidebar's chats do: an edge
+   fades only where there is more past it, and comes in as the scroll leaves it. */
+@property --notepad-fade-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --notepad-fade-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.notepad .notepad-scroll {
+  -webkit-mask-image: linear-gradient(transparent, #000 var(--notepad-fade-top), #000 calc(100% - var(--notepad-fade-bottom)), transparent);
+  mask-image: linear-gradient(transparent, #000 var(--notepad-fade-top), #000 calc(100% - var(--notepad-fade-bottom)), transparent);
+}
+
+.notepad .notepad-pane:has(> .notepad-scrollbar.is-scrollable) > .notepad-scroll {
+  animation-name: notepad-edge-in, notepad-edge-out;
+  animation-duration: auto, auto;
+  animation-timing-function: linear, linear;
+  animation-fill-mode: both, both;
+  animation-timeline: scroll(self block), scroll(self block);
+  animation-range: 0 28px, calc(100% - 28px) 100%;
+}
+
+@keyframes notepad-edge-in {
+  to {
+    --notepad-fade-top: 28px;
+  }
+}
+
+@keyframes notepad-edge-out {
+  from {
+    --notepad-fade-bottom: 28px;
+  }
+
+  to {
+    --notepad-fade-bottom: 0px;
+  }
+}
+
+/* The gallery: a card for each note, its page small, its name and when it was written under it. */
+.notepad-cards {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--notepad-cols, 3), minmax(0, 1fr));
+  gap: 16px 14px;
+  padding: 4px 20px 22px;
+}
+
+.notepad-card {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}
+
+.notepad-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1.18;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--paper-rim);
+  text-align: left;
+  transition: box-shadow 0.18s ease, scale 0.25s var(--motion-easing);
+}
+
+[data-theme="light"] .notepad-thumb {
+  box-shadow: inset 0 0 0 1px var(--paper-rim), 0 1px 3px rgba(20, 30, 60, 0.06);
+}
+
+.notepad-card:hover .notepad-thumb {
+  box-shadow: inset 0 0 0 1px rgba(var(--fg-rgb), 0.22);
+}
+
+.notepad-card:active .notepad-thumb {
+  scale: 0.97;
+}
+
+.notepad-card:focus-visible .notepad-thumb,
+.notepad-card.is-pinned .notepad-thumb {
+  box-shadow: inset 0 0 0 1px var(--paper-rim), 0 0 0 2.5px rgb(var(--accent));
+}
+
+.notepad-card:focus-visible:not(.is-pinned) .notepad-thumb {
+  box-shadow: inset 0 0 0 1px var(--paper-rim), 0 0 0 2.5px var(--focus-ring);
+}
+
+.notepad-card.is-done .notepad-mini {
+  opacity: 0.55;
+}
+
+/* The page in a card: the page itself, drawn at a share of its size. */
+.notepad-mini {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: calc(100% / 0.6);
+  padding: 18px;
+  transform: scale(0.6);
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+
+.notepad-thumb-pin,
+.notepad-thumb-done {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  background: var(--plate-over);
+  color: rgba(var(--fg-rgb), 0.8);
+}
+
+.notepad-thumb-pin + .notepad-thumb-done {
+  right: 35px;
+}
+
+.notepad-thumb-done {
+  background: rgb(var(--accent));
+  color: rgb(20, 20, 22);
+}
+
+.notepad-thumb-pin .glyph {
+  width: 18px;
+  height: 18px;
+}
+
+.notepad-thumb-done svg {
+  width: 15px;
+  height: 15px;
+}
+
+.notepad-card-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notepad-card-time {
+  max-width: 100%;
+  margin-top: -6px;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 12px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The same notes as a list: a row each, its name over when it was written and its next line. */
+.notepad-cards.is-list {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding: 0 10px 14px;
+}
+
+.is-list .notepad-card {
+  justify-items: start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  text-align: left;
+}
+
+.is-list .notepad-card {
+  position: relative;
+}
+
+.is-list .notepad-card:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
+.notepad-row-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notepad-row-pin {
+  flex: none;
+  display: grid;
+  color: rgb(var(--accent));
+}
+
+.notepad-row-pin .glyph {
+  width: 16px;
+  height: 16px;
+}
+
+.notepad-row-line {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--soft);
+  font-size: 12.5px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notepad-row-line b {
+  margin-right: 6px;
+  color: rgba(var(--fg-rgb), 0.72);
+  font-weight: 600;
+}
+
+.notepad-empty {
+  display: none;
+  padding: 18px 28px 30px;
+  text-align: center;
+}
+
+.notepad.is-empty .notepad-empty {
+  display: block;
+}
+
+.notepad-empty-name {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.notepad-empty-hint {
+  margin: 0;
+  color: var(--soft);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* A note's page, as it is written and as its card shows it. */
+.notepad-page {
+  color: var(--fg-primary);
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.notepad-page > :first-child {
+  margin-top: 0;
+}
+
+/* A title, and the first line of a page, which is its title as in the system's notes whatever it was written as. */
+.notepad-page h1,
+.notepad-page > p:first-child {
+  margin: 0 0 8px;
+  font-size: 24px;
+  font-weight: 750;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+}
+
+/* A subheading in the tone of the agent's headings: its words in the tone, on a wash of it. */
+.notepad-page h2 {
+  position: relative;
+  isolation: isolate;
+  width: fit-content;
+  max-width: 100%;
+  margin: 14px 0 6px;
+  padding: 0.06em 0.4em 0.08em;
+  border-radius: 0.34em;
+  color: rgb(var(--tone, var(--fg-rgb)));
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.3;
+}
+
+.notepad-page h2::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: rgba(var(--tone, var(--fg-rgb)), 0.15);
+}
+
+.notepad-page p {
+  margin: 0 0 6px;
+}
+
+.notepad-page b {
+  font-weight: 700;
+}
+
+.notepad-page u {
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}
+
+.notepad-page s {
+  color: var(--faint);
+}
+
+/* Coloured words: the tone of the agent's headings, the words in it on a light wash of it. */
+.notepad-page mark {
+  padding: 0.02em 0.22em;
+  border-radius: 0.3em;
+  background: rgba(var(--tone), 0.17);
+  color: rgb(var(--tone));
+  font-weight: 600;
+}
+
+.notepad-page mark[data-tone="lilac"] { --tone: 190, 160, 255; }
+.notepad-page mark[data-tone="pink"] { --tone: 255, 134, 192; }
+.notepad-page mark[data-tone="orange"] { --tone: 255, 162, 98; }
+.notepad-page mark[data-tone="green"] { --tone: 128, 218, 134; }
+.notepad-page mark[data-tone="blue"] { --tone: 112, 172, 255; }
+.notepad-page mark[data-tone="turquoise"] { --tone: 72, 222, 200; }
+.notepad-page mark[data-tone="yellow"] { --tone: 255, 212, 96; }
+[data-theme="light"] .notepad-page mark[data-tone="lilac"] { --tone: 128, 84, 226; }
+[data-theme="light"] .notepad-page mark[data-tone="pink"] { --tone: 216, 48, 124; }
+[data-theme="light"] .notepad-page mark[data-tone="orange"] { --tone: 230, 106, 20; }
+[data-theme="light"] .notepad-page mark[data-tone="green"] { --tone: 30, 150, 70; }
+[data-theme="light"] .notepad-page mark[data-tone="blue"] { --tone: 36, 110, 226; }
+[data-theme="light"] .notepad-page mark[data-tone="turquoise"] { --tone: 0, 146, 128; }
+[data-theme="light"] .notepad-page mark[data-tone="yellow"] { --tone: 222, 156, 0; }
+
+.notepad-page ul,
+.notepad-page ol {
+  margin: 2px 0 6px;
+  padding: 0 0 0 26px;
+}
+
+.notepad-page li {
+  margin: 3px 0;
+  padding-left: 2px;
+}
+
+.notepad-page li::marker {
+  color: var(--soft);
+}
+
+/* A checklist: a ring before each point, filled and ticked once it is done. */
+.notepad-page ul.notepad-checks {
+  padding-left: 0;
+  list-style: none;
+}
+
+.notepad-page .notepad-checks > li {
+  position: relative;
+  padding-left: 30px;
+}
+
+.notepad-page .notepad-checks > li::before {
+  content: "";
+  position: absolute;
+  top: 0.16em;
+  left: 0;
+  width: 19px;
+  height: 19px;
+  box-sizing: border-box;
+  border: 1.5px solid rgba(var(--fg-rgb), 0.35);
+  border-radius: 50%;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
+}
+
+.notepad-page .notepad-checks > li[data-done="true"]::before {
+  border-color: rgb(var(--accent));
+  background: rgb(var(--accent)) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5.8 10.3l2.7 2.7 5.6-6' fill='none' stroke='%23141416' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat;
+}
+
+[data-theme="light"] .notepad-page .notepad-checks > li[data-done="true"]::before {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Cpath d='M5.8 10.3l2.7 2.7 5.6-6' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+
+.notepad-page .notepad-checks > li[data-done="true"] {
+  color: var(--faint);
+  text-decoration: line-through;
+  text-decoration-color: rgba(var(--fg-rgb), 0.3);
+}
+
+.notepad-page blockquote {
+  margin: 8px 0;
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid rgba(var(--fg-rgb), 0.18);
+  color: var(--soft);
+}
+
+.notepad-page pre {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--plate);
+  font-family: var(--mono-font);
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+/* The open note: its date at the top in small type, then the page, written in where it stands. */
+.notepad-sheet-scroll {
+  padding: 0 28px 28px;
+}
+
+.notepad-date {
+  margin: 0 0 12px;
+  color: var(--faint);
+  font-size: 12px;
+  text-align: center;
+}
+
+.notepad-doc {
+  min-height: 60%;
+  outline: none;
+  caret-color: rgb(var(--accent));
+}
+
+.notepad-doc ::selection {
+  background: rgba(64, 140, 255, 0.36);
+}
+
+/* The small bar under words chosen on the page, and the «Aa» menu of text styles: they stand over the words, so they
+   are all but solid and the words under them do not show through. */
+.notepad-bar,
+.notepad-styles {
+  position: absolute;
+  z-index: 2;
+  border-radius: 14px;
+  background: linear-gradient(rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.1)), rgba(34, 34, 38, 0.95);
+  box-shadow: 0 0 0 1px var(--glass-rim, rgba(255, 255, 255, 0.14)), 0 14px 34px rgba(0, 0, 0, 0.36);
+  -webkit-backdrop-filter: blur(24px) saturate(1.8);
+  backdrop-filter: blur(24px) saturate(1.8);
+}
+
+[data-theme="light"] :is(.notepad-bar, .notepad-styles) {
+  box-shadow: 0 0 0 1px rgba(20, 30, 60, 0.1), 0 14px 34px rgba(20, 30, 60, 0.16);
+}
+
+.notepad-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 42px;
+  padding: 0 6px;
+}
+
+.notepad-bar[hidden],
+.notepad-styles[hidden] {
+  display: none;
+}
+
+.notepad-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg-primary);
+  cursor: pointer;
+  transition: background-color 0.22s ease;
+}
+
+.notepad-mark svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* What the words chosen already are: a quiet plate that comes and goes softly; the pointer has the glide. */
+.notepad-mark.is-on {
+  background: var(--plate);
+}
+
+.notepad-bar-line {
+  width: 1px;
+  height: 18px;
+  margin: 0 5px;
+  background: rgba(var(--fg-rgb), 0.12);
+}
+
+.notepad-dot {
+  width: 20px;
+  height: 20px;
+  margin: 0 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(var(--tone));
+  cursor: pointer;
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.3s ease;
+  will-change: transform;
+}
+
+/* Under the pointer a colour grows a little, softly, and settles back as softly. */
+.notepad-dot:hover {
+  transform: scale(1.2);
+}
+
+.notepad-dot:active {
+  transform: scale(1.08);
+  transition-duration: 0.12s;
+}
+
+.notepad-dot.is-on {
+  box-shadow: 0 0 0 2px rgba(var(--fg-rgb), 0.15), 0 0 0 3.5px rgb(var(--tone));
+}
+
+.notepad-dot.is-none {
+  position: relative;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px rgba(var(--fg-rgb), 0.35);
+}
+
+.notepad-dot.is-none::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  right: 3px;
+  height: 1.5px;
+  background: rgba(var(--fg-rgb), 0.45);
+  transform: rotate(-45deg);
+}
+
+.notepad-styles {
+  width: 236px;
+  padding: 6px;
+  border-radius: 16px;
+}
+
+.notepad-style {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.notepad-style {
+  position: relative;
+}
+
+.notepad-style-tick {
+  display: none;
+  width: 16px;
+  margin-left: auto;
+  color: rgb(var(--accent));
+}
+
+.notepad-style.is-on .notepad-style-tick {
+  display: grid;
+}
+
+.notepad-style-tick svg {
+  width: 16px;
+  height: 16px;
+}
+
+.notepad-style.is-title {
+  font-size: 19px;
+  font-weight: 750;
+}
+
+.notepad-style.is-heading .notepad-style-word {
+  --tone: 190, 160, 255;
+  color: rgb(var(--tone));
+  font-size: 16px;
+  font-weight: 800;
+}
+
+[data-theme="light"] .notepad-style.is-heading .notepad-style-word {
+  --tone: 128, 84, 226;
+}
+
+.notepad-style.is-mono {
+  font-family: var(--mono-font);
+  font-size: 13px;
+}
+
+.notepad-style.is-quote {
+  color: var(--soft);
+}
+
+.notepad-style-line {
+  display: block;
+  height: 1px;
+  margin: 5px 10px;
+  background: rgba(var(--fg-rgb), 0.1);
+}
+
+/* The open notes are read: their glass is dense enough that the chat behind never shows through the words. */
+html:root:not([data-theme="light"]) .notepad.glass-lens {
+  --glass-fill: linear-gradient(rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.1)), rgba(30, 30, 34, 0.74);
+}
+
+html:root[data-theme="light"] .notepad.glass-lens {
+  --glass-fill: rgba(251, 251, 252, 0.8);
+}
+
+[data-theme="light"] :is(.notepad-bar, .notepad-styles) {
+  background: rgba(252, 252, 253, 0.97);
+}
+
+/* One highlight under the pointer for the rows of the list and the lines of the styles menu (Glide in notepad.js). */
+.notepad-glide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  border-radius: 12px;
+  background: var(--plate);
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.notepad-styles > .notepad-glide {
+  border-radius: 10px;
+}
+
+.notepad-bar > .notepad-glide {
+  top: 0;
+  border-radius: 9px;
 }

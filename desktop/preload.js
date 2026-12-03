@@ -126,6 +126,28 @@ contextBridge.exposeInMainWorld('openghost', {
   ready: () => ipcRenderer.send('mobile:ready'),
   onChange: callback => ipcRenderer.on('mobile:changed', (event, state) => callback(state)),
  },
+ // The calendar (desktop/calendar.js keeps it and sends its reminders): all of it, an entry added, changed, taken away
+ // or put back, the tags, a reminder put off; another calendar shown or copied in, changed, taken away or read again; an
+ // .ics file copied in; that it changed, that a reminder is due (the page shows it as a card), that a notification was
+ // pressed (the calendar opens at its entry), and that this page can show reminders.
+ calendar: {
+  get: () => ipcRenderer.invoke('calendar:get'),
+  add: data => ipcRenderer.invoke('calendar:add', data),
+  update: (id, changes) => ipcRenderer.invoke('calendar:update', id, changes),
+  remove: id => ipcRenderer.invoke('calendar:remove', id),
+  restore: data => ipcRenderer.invoke('calendar:restore', data),
+  tags: tags => ipcRenderer.invoke('calendar:tags', tags),
+  snooze: (id, key, minutes) => ipcRenderer.invoke('calendar:snooze', id, key, minutes),
+  feed: data => ipcRenderer.invoke('calendar:feed', data),
+  feedUpdate: (id, changes) => ipcRenderer.invoke('calendar:feed-update', id, changes),
+  feedRemove: id => ipcRenderer.invoke('calendar:feed-remove', id),
+  feedRefresh: id => ipcRenderer.invoke('calendar:feed-refresh', id),
+  import: () => ipcRenderer.invoke('calendar:import'),
+  onChange: callback => ipcRenderer.on('calendar:changed', (event, view) => callback(view)),
+  onRemind: callback => ipcRenderer.on('calendar:remind', (event, card) => callback(card)),
+  onOpen: callback => ipcRenderer.on('calendar:open', (event, place) => callback(place)),
+  ready: () => ipcRenderer.send('calendar:ready'),
+ },
  // Skills (desktop/skills.js): those a chat in a folder can use, the instructions of one; one fetched from a link to be
  // shown to the user, then put in or let go; and that they changed.
  skills: {
@@ -135,6 +157,22 @@ contextBridge.exposeInMainWorld('openghost', {
   commit: token => ipcRenderer.invoke('skills:commit', token),
   discard: token => ipcRenderer.invoke('skills:discard', token),
   onChange: callback => ipcRenderer.on('skills:changed', () => callback()),
+ },
+ // Rules (desktop/rules.js): the user's and a project's, Claude Code's hooks to bring over, a handler run with the
+ // moment's JSON, the journal of what the rules did; and that the user's file changed.
+ rules: {
+  read: () => ipcRenderer.invoke('rules:read'),
+  write: rules => ipcRenderer.invoke('rules:write', rules),
+  project: folder => ipcRenderer.invoke('rules:project', folder),
+  writeProject: (folder, rules) => ipcRenderer.invoke('rules:write-project', folder, rules),
+  trust: folder => ipcRenderer.invoke('rules:trust', folder),
+  claude: folder => ipcRenderer.invoke('rules:claude', folder),
+  run: (id, handler, input, options) => ipcRenderer.invoke('rules:run', id, handler, input, options),
+  cancel: id => ipcRenderer.invoke('rules:cancel', id),
+  log: line => ipcRenderer.invoke('rules:log', line),
+  journal: since => ipcRenderer.invoke('rules:journal', since),
+  file: () => ipcRenderer.invoke('rules:file'),
+  onChange: callback => ipcRenderer.on('rules:changed', () => callback()),
  },
  // The same place's path into the clipboard, and a terminal opened there ('opened' or 'missing').
  copyPath: target => ipcRenderer.invoke('path:copy', target),
@@ -154,7 +192,8 @@ contextBridge.exposeInMainWorld('openghost', {
   onState: callback => ipcRenderer.on('update:state', (event, view) => callback(view)),
  },
  // The language the page speaks, for what the main process itself puts on screen; and what the About page shows.
- lang: { set: next => ipcRenderer.invoke('lang:set', next) },
+ // `hold`: the window keeps a picture of itself while the page is read anew; `shown`: the new page is on screen.
+ lang: { set: next => ipcRenderer.invoke('lang:set', next), hold: () => ipcRenderer.invoke('lang:hold'), shown: () => ipcRenderer.send('lang:shown') },
  about: () => ipcRenderer.invoke('app:about'),
  // How large the app is drawn: fitted to the screen ('auto') or a size picked by hand (see desktop/size.js).
  size: {
@@ -220,6 +259,7 @@ contextBridge.exposeInMainWorld('openghost', {
   models: (provider, key, extra) => ipcRenderer.invoke('llm:models', provider, key, extra),
   account: (provider, key) => ipcRenderer.invoke('llm:account', provider, key),
   speed: (provider, key, model) => ipcRenderer.invoke('llm:speed', provider, key, model),
+  steps: () => ipcRenderer.invoke('llm:steps'),
  },
  // The Trading Chart's candles and indicators, gathered in the main process (desktop/chart-data.js).
  chart: {
@@ -238,5 +278,9 @@ contextBridge.exposeInMainWorld('openghost', {
   limits: (provider = 'chatgpt') => ipcRenderer.invoke('auth:limits', provider),
   // What a device-code sign-in wants shown while the browser holds the page: the code and where it is entered.
   onDevice: callback => ipcRenderer.on('auth:device', (event, data) => callback(data)),
+ },
+ copilot: {
+  status: extra => ipcRenderer.invoke('copilot:status', extra),
+  disconnect: () => ipcRenderer.invoke('copilot:disconnect'),
  },
 });

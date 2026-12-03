@@ -19,8 +19,11 @@ const DIAGRAM_KINDS = {
  treemap: 'treemap-beta', 'treemap-beta': 'treemap-beta', gitgraph: 'gitGraph', journey: 'journey', array: 'array', cells: 'array', bracket: 'bracket',
  nutrition: 'nutrition', facts: 'facts', checklist: 'checklist', changes: 'changes', outline: 'outline', matches: 'matches',
  words: 'words', vocab: 'words', gloss: 'gloss', forms: 'forms', recipe: 'recipe', parts: 'parts', settings: 'settings', route: 'route',
+ invoice: 'invoice', bill: 'invoice', statement: 'statement', entries: 'entries', journal: 'entries', taccounts: 't-accounts', 't-accounts': 't-accounts',
+ reconcile: 'reconcile', reconciliation: 'reconcile', match: 'match', matching: 'match', trial: 'trial', 'trial-balance': 'trial', report: 'report',
+ balance: 'report', pnl: 'report', tax: 'tax', vat: 'tax', aging: 'aging', ageing: 'aging',
 };
-const DIAGRAM_HEADER = /^(graph|flowchart|stateDiagram(-v2)?|sequenceDiagram|pie|xychart(-beta)?|candlestick|candles|ohlc|timeline|gantt|mindmap|quadrantChart|radar(-beta)?|erDiagram|classDiagram(-v2)?|wireframe|mockup|files|folder|metrics|bars|ledger|ranges?|plan|board|kanban|steps|waterfall|funnel|sankey(-beta)?|heatmap|calendar|scatter|treemap(-beta)?|gitGraph|journey|array|cells|bracket|nutrition|food|meals?|facts|passport|checklist|checks|changes|diff|outline|contents|matches|fixtures|words|vocab|vocabulary|glossary|gloss|interlinear|forms|conjugation|declension|paradigm|recipe|cooking|parts|build|components|bom|settings|setup|toggles|route|itinerary|trip)\b/i;
+const DIAGRAM_HEADER = /^(graph|flowchart|stateDiagram(-v2)?|sequenceDiagram|pie|xychart(-beta)?|candlestick|candles|ohlc|timeline|gantt|mindmap|quadrantChart|radar(-beta)?|erDiagram|classDiagram(-v2)?|wireframe|mockup|files|folder|metrics|bars|ledger|ranges?|plan|board|kanban|steps|waterfall|funnel|sankey(-beta)?|heatmap|calendar|scatter|treemap(-beta)?|gitGraph|journey|array|cells|bracket|nutrition|food|meals?|facts|passport|checklist|checks|changes|diff|outline|contents|matches|fixtures|words|vocab|vocabulary|glossary|gloss|interlinear|forms|conjugation|declension|paradigm|recipe|cooking|parts|build|components|bom|settings|setup|toggles|route|itinerary|trip|invoice|bill|statement|bank|entries|journal|postings|t-?accounts|reconcile|reconciliation|match|matching|trial|trial-?balance|turnover|report|balance|pnl|income|tax|vat|aging|ageing)\b/i;
 const BARE_DIAGRAM = /^((flowchart|graph)\s+(TD|TB|LR|RL|BT)|(sequenceDiagram|stateDiagram(-v2)?|xychart(-beta)?|quadrantChart|radar-beta|erDiagram|classDiagram|mindmap|gantt|timeline|candlestick|wireframe|gitGraph|sankey-beta|treemap-beta|kanban|journey)\b.*|pie(\s+(showData|title\b.*))?)\s*$/;
 // A folder is a card like an attachment and stands in the column of the text. Every drawing has the whole width of
 // the chat: the engine keeps a figure on the text's edge while it fits there and lets it grow when it needs room.
@@ -383,7 +386,15 @@ function flowParts(line) {
  if (line.length > FLOW.max || !FLOW_ARROW.test(line)) return null;
  const parts = line.split(FLOW_ARROW).map(part => part.trim());
  if (parts.length < FLOW.min || parts.some(part => !part || part.length > FLOW.part)) return null;
- return parts;
+ // Bold written across an arrow (**scanf puts → give the address**) would leave a lone ** in each chip, shown as it
+ // is: it is closed at the end of its chip and opened again in the next one.
+ let open = false;
+ return parts.map(part => {
+  let text = open ? `**${part}` : part;
+  open = (text.match(/\*\*/g) || []).length % 2 === 1;
+  if (open) text += '**';
+  return text;
+ });
 }
 
 function parseList(lines, i) {
@@ -432,9 +443,13 @@ function parse(lines, openLine = -1, top = false) {
   if (m && indentOf(m[1]) < 4) {
    const mark = m[2], pad = indentOf(m[1]), body = [];
    let closed = false;
+   // A widget's fence closed with a stray mark after it ("````,", seen on GPT Luna) is closed all the same: its data
+   // would otherwise run to the end of the reply and the card never be drawn.
+   const widget = m[3].toLowerCase() === 'widget' && mark[0] === '`';
    for (i++; i < n; i++) {
     const close = lines[i].match(FENCE_CLOSE);
     if (close && close[1][0] === mark[0] && close[1].length >= mark.length) { closed = true; i++; break; }
+    if (widget && /^ {0,3}`{3,}[\s,.;:'"`]*$/.test(lines[i])) { closed = true; i++; break; }
     body.push(dedent(lines[i], pad));
    }
    add({ type: 'code', lang: m[3].toLowerCase(), info: m[4].trim(), body: body.join('\n'), closed }, from, i);
@@ -558,6 +573,19 @@ function diagramHeader(body) {
 
 function renderCode(block, state, live) {
  const lang = block.lang, t = tone(state.tone || state.tones[0]);
+ // A live widget (blocks.js): the card the app draws from the agent's data. While its fence is being written a quiet
+ // place for it; what cannot be read as one stays code, so nothing the agent wrote is lost.
+ if (lang === 'widget' && window.Blocks) {
+  if (!block.closed && live) return '<div class="md-widget-wait" data-static aria-hidden="true"></div>';
+  let data = null;
+  data = Blocks.parse ? Blocks.parse(block.body) : (() => { try { return JSON.parse(block.body); } catch { return null; } })();
+  if (data && typeof data === 'object' && Blocks.known(data.kind)) return `<og-block kind="${escapeHtml(data.kind)}" data-json="${escapeHtml(JSON.stringify(data))}" data-static data-nowave></og-block>`;
+ }
+ // A widget the agent wrote as a mermaid block by mistake (its kind, then its fields) is drawn as the widget once closed.
+ if (lang === 'mermaid' && block.closed && window.Blocks?.fromFields) {
+  const data = Blocks.fromFields(block.body);
+  if (data) return `<og-block kind="${escapeHtml(data.kind)}" data-json="${escapeHtml(JSON.stringify(data))}" data-static data-nowave></og-block>`;
+ }
  const kind = DIAGRAM_KINDS[lang] ? `${DIAGRAM_KINDS[lang]} ${block.info || ''}`.trim() : '';
  const bare = PLAIN_LANGS.has(lang) && BARE_DIAGRAM.test((block.body.split('\n').find(line => line.trim()) || '').trim());
  if (DIAGRAM_LANGS.has(lang) || kind || bare) {

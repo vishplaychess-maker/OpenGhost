@@ -1043,7 +1043,7 @@ section { scroll-margin-top: 90px; }
     <div class="welcome" aria-hidden="true"><div class="welcome-flight"><ghost-thinking></ghost-thinking></div></div>
     <a class="badge glass" href="#download" data-hero>
       <span class="dot" aria-hidden="true"></span>
-      <span class="ver" data-version>v1.5.5</span>
+      <span class="ver" data-version>v1.5.9</span>
       <span class="sep" aria-hidden="true"></span>
       <span data-t="hero.badge">Free and open source</span>
     </a>
@@ -1186,12 +1186,12 @@ section { scroll-margin-top: 90px; }
   <section class="section wrap" id="download" aria-labelledby="download-title">
     <div class="section-head">
       <p class="eyebrow rise" data-t="download.eyebrow">Download</p>
-      <h2 class="h2 rise" id="download-title"><span data-download-title>OpenGhost 1.5.5.</span><br><span class="soft" data-t="download.title2">Free, for every desktop.</span></h2>
+      <h2 class="h2 rise" id="download-title"><span data-download-title>OpenGhost 1.5.9.</span><br><span class="soft" data-t="download.title2">Free, for every desktop.</span></h2>
     </div>
     <div class="platforms" id="platforms"></div>
     <article class="news pane rise">
       <div>
-        <h3 class="h3" data-news-title>What's new in 1.5.5</h3>
+        <h3 class="h3" data-news-title>What's new in 1.5.9</h3>
         <ul id="news"></ul>
       </div>
       <div class="links">
@@ -1211,7 +1211,7 @@ section { scroll-margin-top: 90px; }
     <nav aria-label="Links">
       <a href="https://github.com/ANDRETRIPOL/OpenGhost" target="_blank" rel="noopener">GitHub</a>
       <a href="https://github.com/ANDRETRIPOL/OpenGhost/releases" target="_blank" rel="noopener" data-t="footer.releases">Releases</a>
-      <a href="https://discord.gg/6cKd2UND5" target="_blank" rel="noopener">Discord</a>
+      <a href="https://discord.gg/FPfeqjEDNA" target="_blank" rel="noopener">Discord</a>
       <a href="https://github.com/sponsors/ANDRETRIPOL" target="_blank" rel="noopener" data-t="footer.sponsor">Sponsor</a>
     </nav>
   </div>
@@ -1462,7 +1462,7 @@ document.getElementById('theme').addEventListener('click', () => {
 
 /* ———————————————— Release ———————————————— */
 
-const FALLBACK = '1.5.5';
+const FALLBACK = '1.5.9';
 const assetsFor = version => ({
   win: { name: `OpenGhost-${version}-Setup.exe`, url: `https://github.com/${REPO}/releases/download/v${version}/OpenGhost-${version}-Setup.exe` },
   mac: { name: `OpenGhost-${version}-mac.dmg`, url: `https://github.com/${REPO}/releases/download/v${version}/OpenGhost-${version}-mac.dmg` },
@@ -1470,18 +1470,18 @@ const assetsFor = version => ({
 });
 const NOTES = {
   en: [
-    'Helpers work in the background: the agent is free to talk while they work, and comes back by itself with their reports when they are done.',
-    'End no longer loses work: stopped helpers keep their conversations and go on from where they stopped when you say continue, even after a restart.',
-    'The agent never goes quiet: its current step stays in view, and while the model thinks you see what it is thinking about.',
-    'Your own chat pictures: Settings → Appearance → Chat picture, up to twelve, one for each theme.',
-    'A dropped connection is noticed in seconds, a clearer helpers island, and many fixes.',
+    'Chat beside Ghost: a plain chat with web search, notes, routines and the calendar, and no access to your files, terminal or browser; a switch at the top of the sidebar.',
+    'Learn code step by step: the program plays line by line, shows what each name holds and how each line is worked out, and asks you to guess before a key step.',
+    'Letters and translations on a card: copy in one click, or rewrite at once — more natural, more polite or shorter.',
+    'New providers: OpenCode Go and GitHub Copilot subscriptions and OpenCode keys; Settings → Providers is now a grid of logos.',
+    'Portuguese and Chinese, a language switch with no reload, and chats left a while ago unloaded from memory.',
   ],
   ru: [
-    'Помощники работают в фоне: с агентом можно говорить, пока они работают, а когда закончат, он сам вернётся с их отчётами.',
-    'End больше не теряет работу: остановленные помощники сохраняют свой разговор и по «продолжай» идут дальше с того же места, даже после перезапуска.',
-    'Агент больше не пропадает: видно, что он делает сейчас, а пока модель думает — о чём она думает.',
-    'Свои картинки фона чата: Настройки → Оформление → Картинка фона, до двенадцати, своя для каждой темы.',
-    'Оборванное соединение замечается за секунды, понятнее островок помощников и много исправлений.',
+    'Chat рядом с Ghost: простой чат с веб-поиском, заметками, рутинами и календарём, без доступа к файлам, терминалу и браузеру; переключатель вверху боковой панели.',
+    'Учить код по шагам: программа играет по строке, показывает, что лежит в каждом имени и как считается строка, и просит угадать перед важным шагом.',
+    'Письма и переводы на карточке: скопировать одним нажатием или сразу переписать — естественнее, вежливее или короче.',
+    'Новые провайдеры: подписки OpenCode Go и GitHub Copilot и ключи OpenCode; Настройки → Провайдеры теперь сетка логотипов.',
+    'Португальский и китайский, смена языка без перезагрузки и выгрузка давно оставленных чатов из памяти.',
   ],
 };
 let release = { version: FALLBACK, assets: assetsFor(FALLBACK), page: `https://github.com/${REPO}/releases/tag/v${FALLBACK}`, notes: null };

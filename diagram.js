@@ -220,6 +220,8 @@ function wrap(text, max, size, weight) {
 function cleanLabel(text) {
  return (text || '').trim()
   .replace(/^"([\s\S]*)"$/, '$1').replace(/^`([\s\S]*)`$/, '$1')
+  // A quote escaped as in code (scanf(\"%d\", &a), seen on DeepSeek) is a quote in the words, its slash no part of them.
+  .replace(/\\"/g, '"')
   .replace(/<br\s*\/?>/gi, '\n').replace(/\\n/g, '\n').replace(/<\/?[a-z][^>]*>/gi, '')
   // A strong mark may hold a line break (a block's words marked strong over two lines); a star mark left without its
   // pair is no part of the words either.
@@ -5839,7 +5841,7 @@ function clean(source) {
  const lines = (front ? source.slice(front[0].length) : source).replace(/%%\{[\s\S]*?\}%%/g, '').split('\n').map(line => line.replace(/%%.*$/, '').replace(/\s+$/, '')).filter(line => line.trim());
  if (named && lines.length) {
   const title = unquote(named[1]), head = lines[0].trim();
-  if (!TITLED.test(head)) lines.title = title;
+  if (!TITLED.test(head) && !OWN_TITLED.some(test => test.test(head))) lines.title = title;
   else if (!/\btitle\b/i.test(head) && !lines.some(line => /^\s*title\b/i.test(line))) lines.splice(1, 0, `title ${title}`);
  }
  return lines;
@@ -7360,7 +7362,8 @@ class DiagramView {
   this.glide = null;
   this.lit = '';
   this.measured = null;
-  new ResizeObserver(entries => this.resize(entries[entries.length - 1].contentRect.width)).observe(this.stage);
+  this.observer = new ResizeObserver(entries => this.resize(entries[entries.length - 1].contentRect.width));
+  this.observer.observe(this.stage);
   this.stage.addEventListener('dblclick', event => this.rename(event));
   this.stage.addEventListener('click', event => this.openPlace(event));
   this.stage.addEventListener('pointerover', event => this.focusPie(event));
@@ -7625,7 +7628,7 @@ class DiagramView {
   const tools = this.tools = div('dg-tools glass-lens', this.frame);
   tools.innerHTML = `<button type="button" class="dg-tool" data-action="edit" aria-label="${I18n.t('diagram.edit')}">${ICONS.edit}</button>`
    + `<button type="button" class="dg-tool" data-action="save" aria-label="${I18n.t('diagram.save')}">${ICONS.save}</button>`
-   + `<button type="button" class="dg-tool" data-action="copy" aria-label="${I18n.t('diagram.copy')}">${ICONS.copy}</button>`;
+   + `<button type="button" class="dg-tool" data-action="copy" aria-label="${I18n.t(this.result.tsv ? 'diagram.copyTable' : 'diagram.copy')}">${ICONS.copy}</button>`;
   if (window.LiquidGlass) new LiquidGlass(tools, TOOLS);
   tools.addEventListener('click', event => {
    const button = event.target.closest('.dg-tool');
@@ -7637,8 +7640,10 @@ class DiagramView {
   if (this.view) this.applyView(this.view);
  }
 
+ // A drawing of money copies as a table, its cells parted by tabs, to paste into a spreadsheet or an accounting program;
+ // any other drawing copies its code.
  async copy(button) {
-  try { await navigator.clipboard.writeText(this.good || this.source); } catch { return; }
+  try { await navigator.clipboard.writeText(this.result?.tsv || this.good || this.source); } catch { return; }
   button.classList.add('is-done');
   clearTimeout(button.doneTimer);
   button.doneTimer = setTimeout(() => button.classList.remove('is-done'), COPIED_TIME);
@@ -7783,6 +7788,19 @@ class DiagramView {
   this.scene.patch('c:v', { lines: [pie.value(index)] });
   this.scene.patch('c:l', { lines: [pie.label(index)] });
  }
+
+ dispose() {
+  clearTimeout(this.timer);
+  this.timer = 0;
+  this.observer?.disconnect();
+  this.observer = null;
+  if (this.scene?.raf) { cancelAnimationFrame(this.scene.raf); this.scene.raf = 0; }
+  this.scene?.items?.clear?.();
+  this.result = null;
+  this.hints = null;
+  this.source = null;
+  this.good = '';
+ }
 }
 
 function prewarm() {
@@ -7799,8 +7817,7 @@ function prewarm() {
    const host = document.createElement('div');
    const view = new DiagramView(host);
    view.update(sample, false);
-   cancelAnimationFrame(view.scene.raf);
-   view.scene.raf = 0;
+   view.dispose();
   }
  }, { timeout: 1500 });
 }
@@ -7813,5 +7830,17 @@ else window.addEventListener('load', prewarm, { once: true });
 // What the editing stage (diagram-stage.js) reads a drawing into lines with, and writes it back.
 const edit = { editorFor, withHeader, outlineKey, front: source => FRONT.exec(source)?.[0] || '' };
 
-window.Diagram = { view, prewarm, compile: safeCompile, renameNode, editorFor, withHeader, edit };
+// Kinds drawn in a file of their own (diagram-books.js) are built from the same parts and join the list here: the
+// word their first line opens with, and how they are laid out.
+const kit = {
+ FONT, SERIES, CHART, ARROW, STATE, clamp, clamp01, textWidth, widthOf, truncate, wrap, caps, capsWidth, titleOf, amount, bare, cellsOf,
+ rowCells, indentOf, unquote, cleanLabel, slot, ring, polyline, splitList,
+};
+function addKind(test, build, place = 'column', name = '') {
+ KINDS.push([test, build, place]);
+ if (name) OWN_TITLED.push(name);
+}
+const OWN_TITLED = [];
+
+window.Diagram = { view, prewarm, compile: safeCompile, renameNode, editorFor, withHeader, edit, kit, addKind };
 })();

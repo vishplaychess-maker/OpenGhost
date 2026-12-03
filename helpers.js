@@ -21,17 +21,17 @@
 // Only the chats with an island of helpers have them: the main window's chat and the second pane of Split View. The
 // mini chat and the quick chat have no room for them, and their agents never get the tools.
 
-const { Desk, TOOL_NOTES, assistantStep, imageStep, estimate, spend, sharedKinds, CONTEXT, COMPACT, compactRoom } = Chat.internals;
+const { Desk, TOOL_NOTES, assistantStep, imageStep, estimate, spend, sharedKinds, CONTEXT, COMPACT, compactRoom, parts } = Chat.internals;
 
 // most: helpers at work at once. wait: how long wait_agent waits by default, and at most, in seconds. log: the deeds of a
 // helper kept to be shown. compact: the share of its model's window a helper's conversation fills before it is summed
 // up, as a chat's is; full: the share at which a helper whose summary failed is asked to finish, cut: what one of its
 // steps keeps in the summary. save: how long after a change the helpers are written to the disk, in ms.
-const HELPERS = { most: 3, wait: 600, longest: 1800, log: 6, compact: 0.82, full: 0.94, title: 40, cut: 2400, save: 800, think: 2500 };
+const HELPERS = { most: 3, wait: 600, longest: 1800, log: 6, compact: 0.82, full: 0.94, title: 40, save: 800, think: 2500 };
 // Calm tones a helper's ghost is drawn in, one each, in the order they start.
 const TONES = ['120, 178, 255', '186, 150, 255', '110, 214, 168', '240, 188, 110'];
 const OWN = new Set(['spawn_agent', 'wait_agent', 'send_message', 'interrupt_agent', 'list_agents']);
-const KEPT = new Set([...OWN, 'ask_user', 'plan', 'notepad', 'routine', 'memory', 'record', 'show_pictures']);
+const KEPT = new Set([...OWN, 'ask_user', 'plan', 'notepad', 'routine', 'calendar', 'memory', 'record', 'show_pictures']);
 // Who stopped a helper: the user (End, or its Stop in the island), the agent (interrupt_agent), or the app closing.
 // Only a helper that finished by itself, or that the agent stopped, starts a turn of the agent's: one the user stopped
 // waits for the user's next word.
@@ -128,8 +128,8 @@ const proto = Chat.prototype;
 
 // The tools of a chat: a chat with no island of helpers never gets theirs.
 const schemas = proto.toolSchemas;
-proto.toolSchemas = function toolSchemas() {
- const all = schemas.call(this);
+proto.toolSchemas = function toolSchemas(conv = null) {
+ const all = schemas.call(this, conv);
  return this.helpersOn ? all : all.filter(tool => !OWN.has(tool.function.name));
 };
 
@@ -153,6 +153,9 @@ proto.useTool = function (conv, turn, view, call) {
  if (name === 'interrupt_agent') return this.interruptHelper(conv, args);
  return this.listHelpers(conv);
 };
+
+// A helper as the user's rules know it (agent_id, agent_type in a hook's JSON).
+const ruleAgent = helper => ({ id: helper.id, type: 'helper', name: helper.title });
 
 // A helper's own conversation, with the chat's model, effort and mode as they are now.
 proto.helperConv = function (parent, helper) {
@@ -197,6 +200,12 @@ proto.runHelper = async function (parent, helper, config) {
  const room = this.settings.windowOf(config.id) || 128000;
  const tools = this.agent(conv) ? AgentTools.schemas.filter(tool => !KEPT.has(tool.function.name)) : null;
  try {
+  // The user's rules see a helper start (SubagentStart): what they say goes to it with its task.
+  if (!helper.ruled) {
+   helper.ruled = true;
+   const started = await this.rules(parent, conv.turn, 'SubagentStart', { extra: { agent_id: helper.id, agent_type: 'helper' }, agent_type: 'helper' }, ruleAgent(helper));
+   if (started?.context.length) helper.messages.push({ role: 'user', content: `This note comes from the app, from the user's rules:\n${started.context.join('\n\n')}` });
+  }
   for (;;) {
    controller.signal.throwIfAborted();
    const system = (await this.system(conv)).map(content => ({ role: 'system', content }));
@@ -222,13 +231,17 @@ proto.runHelper = async function (parent, helper, config) {
    const calls = step.tool_calls || [];
    if (!calls.length) {
     if (helper.inbox.length) { helper.messages.push(...helper.inbox.splice(0)); continue; }
+    // A rule of the user's may not let the helper finish yet (SubagentStop): it goes on with what the rule says.
+    const kept = await this.ruleStopping(parent, conv.turn, helper.final || '', ruleAgent(helper));
+    if (kept) { helper.messages.push({ role: 'user', content: kept }); continue; }
     helper.state = 'done';
     break;
    }
+   conv.turn.stopKept = 0;
    const images = [];
    for (const call of calls) {
     const result = controller.signal.aborted ? TOOL_NOTES.cancelled : await this.helperTool(parent, helper, call);
-    const output = typeof result === 'string' ? result : result.text;
+    const output = await this.ruleAfter(parent, conv.turn, conv.turn.ruleSteps?.get(call.id), typeof result === 'string' ? result : result.text, ruleAgent(helper));
     helper.messages.push({ role: 'tool', tool_call_id: call.id, content: output });
     if (result.images?.length) images.push(...result.images);
    }
@@ -236,9 +249,15 @@ proto.runHelper = async function (parent, helper, config) {
    if (helper.inbox.length) helper.messages.push(...helper.inbox.splice(0));
    this.keepHelpers(parent);
    // Near the end of its model's window a helper's conversation is summed up, as a chat's is, and it goes on from the
-   // summary. Should the summary fail, it is asked to finish, and stopped at the very end.
+   // summary. Should the summary fail, it is asked to finish, and stopped at the very end. A chat that saves (economy.js)
+   // has its helpers summed up at its own limit, their instructions counted in.
    const used = estimate(helper.messages);
-   if (used > room * HELPERS.compact && !helper.warned) {
+   const plan = this.span(parent, config);
+   // What the helper sends besides its messages (its instructions and tools), and how the chat's counts compared with
+   // the provider's, so its request is held under the limit as the chat's are.
+   const fixed = estimate(system) + Math.ceil(JSON.stringify(tools || []).length / CONTEXT.chars), ratio = parent.ratio || 1;
+   const due = plan.on ? Math.max(plan.limit / ratio - fixed, plan.limit / 2) : room * HELPERS.compact;
+   if (used > due && !helper.warned) {
     if (await this.compactHelper(parent, helper, config).catch(error => { if (error?.name === 'AbortError') throw error; return false; })) continue;
     helper.warned = true;
     helper.messages.push({ role: 'user', content: NOTE.finish });
@@ -285,11 +304,24 @@ proto.helperTool = async function (parent, helper, call) {
  const refused = shared && this.sharedRefusal(conv, cwd, shared);
  if (refused) return refused;
  const panel = this.browserOf(parent), apart = conv;
+ // The user's rules see a helper's step as they see the agent's (chat.js).
+ const ruled = await this.ruleBefore(parent, turn, { name, args, cwd, apart, panel, id: call.id, agent: ruleAgent(helper) });
+ if (ruled?.deny) return ruled.deny;
+ if (ruled?.args) args = ruled.args;
+ // Kept by the turn, not on the call: the call is saved with the chat, and this holds the browser and the chat.
+ const stepOf = { name, args, cwd, apart, panel, id: call.id, notes: ruled?.notes || '' };
+ (turn.ruleSteps ||= new Map()).set(call.id, stepOf);
  let asks = AgentTools.needsApproval(name, args, { mode: this.modeOf(parent), cwd, attached: this.attachedFiles(parent), apart, panel });
- if (asks && this.modeOf(parent) === 'ask') {
+ if (asks && this.modeOf(parent) === 'ask' && ruled?.asks !== true) {
   const rule = AgentTools.approvalRule?.(name, args, { cwd, apart, panel });
   if (rule && this.library.permissions) asks = !(await this.library.permissions(parent.id).catch(() => [])).includes(rule.key);
  }
+ if (ruled?.asks === true) asks = true;
+ else if (ruled?.asks === false) asks = false;
+ const permitted = asks ? await this.rulePermission(parent, turn, { name, args, cwd, apart, panel, agent: ruleAgent(helper) }) : null;
+ if (permitted?.deny) return permitted.deny;
+ if (permitted?.args) { args = permitted.args; stepOf.args = args; }
+ if (permitted?.allow) asks = false;
  if (asks) {
   // Asked in the chat's own card: under the chat's reply while its agent works, in the composer's card all the same
   // while its turn has ended and the helper goes on alone. The card goes with the helper when it is stopped.
@@ -297,7 +329,7 @@ proto.helperTool = async function (parent, helper, call) {
   const view = parent.turn?.part?.view || { el: document.createElement('div'), status: null };
   helper.asking = true;
   changed(parent);
-  const answer = await this.approve(parent, host, view, { name, args, cwd, apart, panel, helper: helper.title, signal: turn.controller.signal });
+  const answer = await this.approve(parent, host, view, { name, args, cwd, apart, panel, helper: helper.title, signal: turn.controller.signal, rule: ruled?.rule || '' });
   helper.asking = false;
   changed(parent);
   if (answer !== 'allow') return answer === 'deny' ? TOOL_NOTES.declined : answer;
@@ -356,41 +388,46 @@ proto.owe = function (parent, usage) {
 // go as text, the summary takes their place after its task, and it goes on. The user's compaction of the chat leaves
 // helpers alone; what a summary cost is counted in the chat's reply, as all a helper spends.
 const plain = content => typeof content === 'string' ? content : (content || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
-const cut = (text, most) => text.length > most ? `${text.slice(0, most)} […]` : text;
+// Everything since its last summary goes in whole, as in a chat's: what one request can't take is summed up in parts.
 function helperTranscript(messages) {
  const out = [];
  for (const message of messages.slice(1)) {
-  if (message.role === 'user') out.push(`Main agent or app: ${cut(plain(message.content), COMPACT.text)}`);
-  else if (message.role === 'tool') out.push(`[Result] ${cut(plain(message.content), HELPERS.cut)}`);
+  if (message.role === 'user') out.push(`Main agent or app: ${plain(message.content)}`);
+  else if (message.role === 'tool') out.push(`[Result] ${plain(message.content)}`);
   else if (message.role === 'assistant') {
-   if (message.content) out.push(`Helper: ${cut(plain(message.content), COMPACT.text)}`);
-   for (const call of message.tool_calls || []) out.push(`[Tool ${call.function.name}] ${cut(call.function.arguments || '', HELPERS.cut)}`);
+   if (message.content) out.push(`Helper: ${plain(message.content)}`);
+   for (const call of message.tool_calls || []) out.push(`[Tool ${call.function.name}] ${call.function.arguments || ''}`);
   }
  }
- const text = out.join('\n\n');
- return text.length > COMPACT.total ? `${text.slice(0, COMPACT.total / 4)}
-
-[… middle left out …]
-
-${text.slice(-COMPACT.total * 3 / 4)}` : text;
+ return out;
 }
 
 proto.compactHelper = async function (parent, helper, config) {
  const was = helper.deed;
  helper.deed = { verb: I18n.t('helpers.compacting'), what: '' };
  changed(parent);
- let cost = null;
+ const costs = [];
  try {
-  const summary = await Providers.complete(config, {
-   messages: [{ role: 'system', content: COMPACT.prompt }, { role: 'user', content: `${helper.messages[0].content}
+  // Parts that fit one request with the task, the summary so far and the answer, the window counted by characters as a
+  // chat's is (chat.js compact).
+  const room = compactRoom(config), task = helper.messages[0].content;
+  const reach = Math.min(COMPACT.total, Math.floor((Number(config.window) || this.settings.windowOf(config.id)) * 0.8 * CONTEXT.chars));
+  let summary = '';
+  for (const part of parts(helperTranscript(helper.messages), Math.max(Math.floor(reach / 2), reach - Math.ceil(room * CONTEXT.chars) - String(task).length - 4000))) {
+   summary = await Providers.complete(config, {
+    messages: [{ role: 'system', content: COMPACT.prompt }, { role: 'user', content: `${task}
 
-${helperTranscript(helper.messages)}` }],
-   maxTokens: compactRoom(config),
-   signal: helper.controller.signal,
-   waited: true,
-   onUsage: usage => { cost = usage; },
-  });
-  if (!summary) return false;
+${summary ? `[Summary of what came before]
+${summary}
+
+` : ''}${part}` }],
+    maxTokens: room,
+    signal: helper.controller.signal,
+    waited: true,
+    onUsage: usage => { costs.push(usage); },
+   });
+   if (!summary) return false;
+  }
   helper.messages = [helper.messages[0], { role: 'user', content: `${COMPACT.head}
 
 ${summary}
@@ -399,7 +436,7 @@ ${COMPACT.resume}` }];
   helper.compacted = (helper.compacted || 0) + 1;
   return true;
  } finally {
-  this.owe(parent, cost);
+  for (const cost of costs) this.owe(parent, cost);
   helper.deed = was;
   changed(parent);
  }
@@ -528,8 +565,10 @@ proto.keepHelpers = function (conv) {
  if (!this.helpersOn || !conv || conv.helperOf || !conv.record || !this.library.saveHelpers) return;
  clearTimeout(conv.helperSave);
  conv.helperSave = setTimeout(() => {
+  conv.helperSave = 0;
   if (!this.library.chat(conv.id)) return;
   this.library.saveHelpers(conv.id, listOf(conv).map(stored)).catch(() => {});
+  if (!this.viewOf(conv)) this.scheduleTrim?.();
  }, HELPERS.save);
 };
 
@@ -551,19 +590,20 @@ proto.abort = function (conv) {
  this.stopHelpers(conv);
 };
 
-// End with the chat's agent not at work stops the helpers that still are.
+// End with the chat's agent not at work stops the helpers that still are, and its commands left in the background.
 const stop = proto.stop;
 proto.stop = function () {
  const conv = this.active;
  if (conv?.turn) return stop.call(this);
+ this.stopJobs?.(conv);
  if (working(conv).length) this.stopHelpers(conv);
 };
 
 // The chat is at work while its agent or any of its helpers is.
-Object.defineProperty(proto, 'working', { configurable: true, get() { return !!this.active?.turn || working(this.active).length > 0; } });
+Object.defineProperty(proto, 'working', { configurable: true, get() { return !!this.active?.turn || working(this.active).length > 0 || this.jobsRunning?.(this.active); } });
 const isBusy = proto.isBusy;
 proto.isBusy = function (id) {
- return isBusy.call(this, id) || working(this.conversations.get(id)).length > 0;
+ return isBusy.call(this, id) || working(this.conversations.get(id)).length > 0 || this.jobsRunning?.(this.conversations.get(id));
 };
 
 // When the chat's turn ends, its helpers go on. Stopped helpers whose story the agent read in it and did not send on

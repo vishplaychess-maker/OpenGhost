@@ -4,22 +4,22 @@
 
 # OpenGhost
 
-[![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/6cKd2UND5) [![Website](https://img.shields.io/badge/Website-try%20it%20in%20your%20browser-171717)](https://andretripol.github.io/OpenGhost/)
+[![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/FPfeqjEDNA) [![Website](https://img.shields.io/badge/Website-try%20it%20in%20your%20browser-171717)](https://andretripol.github.io/OpenGhost/)
 
-**v1.5.5 beta**
+**v1.5.9 beta**
 
-[Windows version 1.5.5](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.5.5/OpenGhost-1.5.5-Setup.exe)
+[Windows version 1.5.9](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.5.9/OpenGhost-1.5.9-Setup.exe)
 
-[Linux version 1.5.5](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.5.5/OpenGhost-1.5.5-linux.tar.gz)
+[Linux version 1.5.9](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.5.9/OpenGhost-1.5.9-linux.tar.gz)
 
-[macOS version 1.5.5](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.5.5/OpenGhost-1.5.5-mac.dmg)
+[macOS version 1.5.9](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.5.9/OpenGhost-1.5.9-mac.dmg)
 
 What's new:
-- Helpers work in the background: the agent may end its turn while they work and talk with you meanwhile; once they have all finished, it comes back by itself with their reports.
-- End stops everything but loses nothing: stopped helpers keep their conversations and, when you say continue, go on from where they stopped, also after the app restarts.
-- The agent never goes quiet: what it is doing stays in view, also under a message you send while it works, and while the model thinks you see what it is thinking about.
-- Your own chat pictures: Settings → Appearance → Chat picture, up to twelve, one for each theme, behind a veil so the words always read.
-- A dropped connection to ChatGPT is noticed in 30 seconds instead of 5 minutes, a DeepSeek stream that falls silent no longer waits forever, and the helpers' island shows a ring with the number at work.
+- Chat beside Ghost, switched at the top of the sidebar: a plain chat with web search, notes, routines, the calendar and memory, and no access to your files, terminal or browser. Its chats, pins and drafts are its own.
+- Learn code step by step: ask to explain or teach code and the answer is a small program that plays line by line — the line that runs, how it reads and is worked out, what each name holds — with a “Guess” before a step that matters.
+- Letters and translations on a card: copy the text in one click, or rewrite it more naturally, more politely or shorter, at once and with no new reply.
+- New providers: an OpenCode Go subscription, OpenCode keys, and a GitHub Copilot subscription through the official Copilot CLI. Settings → Providers is now a grid of logos that opens each service.
+- Portuguese and Simplified Chinese; changing the language no longer visibly reloads the window; chats left a while ago are unloaded from memory and reopen where you were.
 
 Older versions are on the [Releases](https://github.com/ANDRETRIPOL/OpenGhost/releases) page.
 

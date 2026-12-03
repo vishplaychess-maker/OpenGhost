@@ -12,16 +12,19 @@ const Proof = require('./proof');
 const Size = require('./size');
 const Quick = require('./quick');
 const Lang = require('./lang');
+const LangVeil = require('./lang-veil');
 const Reveal = require('./reveal');
 const Notify = require('./notify');
 const Routines = require('./routines');
 const Telegram = require('./telegram');
 const WhatsApp = require('./whatsapp');
 const Mobile = require('./mobile-bridge');
+const Calendar = require('./calendar');
 const Skills = require('./skills');
 const ChartData = require('./chart-data');
 const Update = require('./update');
 const Pictures = require('./pictures');
+const Rules = require('./rules');
 
 const APP_ID = 'com.openghost.app';
 const ROOT = path.join(__dirname, '..');
@@ -101,6 +104,16 @@ const CHATS_KEY = 'chats-folder';
 function storeFile(key) {
  if (typeof key !== 'string' || !STORE_KEY.test(key)) throw new Error(`Bad store key: ${key}`);
  return path.join(storeDir(), `${key}.json`);
+}
+
+// A calendar reminder as the system's notification says it, in the app's language: «Через 15 мин · Дизайн-ревью»,
+// and under it the time (and the place).
+function calendarWords(card) {
+ const minutes = Math.round((card.begins - Date.now()) / 60000);
+ const when = card.allDay ? Lang.t('cal.allDay') : minutes <= 0 ? Lang.t('cal.now') : minutes < 120 ? Lang.t('cal.in').replace('{n}', minutes) : Lang.t('cal.inHours').replace('{n}', Math.round(minutes / 60));
+ const clock = ms => new Date(ms).toLocaleTimeString(Lang.lang === 'en' ? 'en-GB' : Lang.lang, { hour: '2-digit', minute: '2-digit' });
+ const span = card.allDay ? '' : card.end > card.begins ? `${clock(card.begins)} – ${clock(card.end)}` : clock(card.begins);
+ return { title: `${when} · ${card.title}`.slice(0, 120), body: [span, card.place].filter(Boolean).join(' · ').slice(0, 180) };
 }
 
 async function readStore(key) {
@@ -323,6 +336,15 @@ ipcMain.handle('access:open', event => { if (fromApp(event) && process.platform 
 ipcMain.handle('lang:set', (event, next) => {
  if (fromApp(event) && Lang.set(next)) Quick.relabel();
 });
+// The page read anew in another language comes up under a picture of the window as it was (lang-veil.js).
+ipcMain.handle('lang:hold', async event => {
+ const win = BrowserWindow.fromWebContents(event.sender);
+ return fromApp(event) && win ? LangVeil.hold(win).catch(() => false) : false;
+});
+ipcMain.on('lang:shown', event => {
+ const win = BrowserWindow.fromWebContents(event.sender);
+ if (fromApp(event) && win) LangVeil.lift(win);
+});
 
 // What the About page shows: the app's version and what it runs on.
 ipcMain.handle('app:about', event => fromApp(event) ? {
@@ -362,6 +384,8 @@ ipcMain.handle('proof:glimpse', (event, request) => fromApp(event) ? Proof.glimp
 // Skills (desktop/skills.js): those a chat can use, one's instructions, and one put in from a link; every window is told.
 Skills.setup({ fromApp, chats: () => Tools.CHATS, changed: () => { for (const each of BrowserWindow.getAllWindows()) if (!each.isDestroyed()) each.webContents.send('skills:changed'); } });
 ipcMain.handle('pdf:read', (event, source) => fromApp(event) ? Pdf.read(source) : { text: '', reason: 'unreadable' });
+// Rules (desktop/rules.js): kept in ~/OpenGhost/rules.json and a project's .openghost/rules.json; handlers run here.
+Rules.setup(fromApp);
 LLM.register(fromApp);
 Keys.register(fromApp);
 Size.setup(fromApp);
@@ -483,6 +507,16 @@ function moveDataHome() {
 
 moveDataHome();
 
+// An error no code here caught still comes up as Electron's own window, as it always did, with one exception: net.fetch
+// (pictures.js, update.js) throws inside Electron when a site answers with a status a web Response cannot hold (outside
+// 200 to 599, as LinkedIn's 999). Nothing is broken then: that one fetch is let go and runs out its time, and the app
+// goes on without a window about it.
+process.on('uncaughtException', error => {
+ if (error instanceof RangeError && /init\["status"\] must be in the range/.test(error.message)) { console.warn('A page answered with a status a web Response cannot hold:', error.message); return; }
+ console.error(error);
+ dialog.showErrorBox('A JavaScript error occurred in the main process', `Uncaught Exception:\n${error?.stack || error}`);
+});
+
 if (process.argv.includes('--create-shortcut')) {
  app.whenReady().then(() => {
   createShortcut();
@@ -511,6 +545,9 @@ if (process.argv.includes('--create-shortcut')) {
  // The main window, made if the app has been waiting in the tray without it; `then` gets it once its page is there.
  // `unseen`: made for a routine, it is not shown, and one that is there already is left where it is.
  const showMain = (then, unseen = false) => {
+  // Asked before Electron is ready (a second start of the app, or macOS waking it, while it is still starting up): the
+  // window is made once it is. Made earlier, it reads the screen too soon and the main process stops with an error.
+  if (!app.isReady()) { app.whenReady().then(() => showMain(then, unseen)); return; }
   const fresh = !win;
   if (!win) {
    win = createWindow(unseen);
@@ -521,10 +558,11 @@ if (process.argv.includes('--create-shortcut')) {
     Telegram.unready();
     WhatsApp.unready();
     Mobile.unready();
-    // With the quick chat on, a routine on, the Telegram bot on, WhatsApp auto-reply on, or a phone able to reach the
-    // app, the app goes on in the tray, and an agent at work in the quick chat is not stopped: only what this window
-    // asked for is. Otherwise closing the window ends everything and the app.
-    if (Quick.on || Routines.alive || Telegram.alive || WhatsApp.alive || Mobile.alive) { LLM.cancelFrom(contents); return; }
+    Calendar.unready();
+    // With the quick chat on, a routine on, the Telegram bot on, WhatsApp auto-reply on, a phone able to reach the
+    // app, or a reminder of the calendar still to come, the app goes on in the tray, and an agent at work in the quick
+    // chat is not stopped: only what this window asked for is. Otherwise closing the window ends everything and the app.
+    if (Quick.on || Routines.alive || Telegram.alive || WhatsApp.alive || Mobile.alive || Calendar.alive) { LLM.cancelFrom(contents); return; }
     Tools.cancelAll();
     LLM.cancelAll();
     Pdf.cancelAll();
@@ -535,7 +573,7 @@ if (process.argv.includes('--create-shortcut')) {
   if (fresh) {
    win.webContents.on('did-finish-load', () => Notify.paint());
    // Read anew, the page takes no routine, Telegram, WhatsApp or mobile message until it says it is ready again.
-   win.webContents.on('did-start-loading', () => { Routines.unready(); Telegram.unready(); WhatsApp.unready(); Mobile.unready(); });
+   win.webContents.on('did-start-loading', () => { Routines.unready(); Telegram.unready(); WhatsApp.unready(); Mobile.unready(); Calendar.unready(); });
    win.on('restore', keepAwake);
    win.on('show', keepAwake);
   }
@@ -571,11 +609,17 @@ if (process.argv.includes('--create-shortcut')) {
   // A routine due with no window: the window is made unseen and its page runs it. While a routine is on the app keeps
   // its place in the tray, the quick chat on or not.
   Routines.setup({ store: { read: readStore, write: writeStore }, fromApp, window: () => win, wake: () => showMain(null, true), changed: () => Quick.retray() });
+  // The calendar's reminders come with the window closed too: the system's notification, pressed, opens the calendar at
+  // the entry. While a reminder is still to come the app keeps its place in the tray.
+  Calendar.setup({
+   store: { read: readStore, write: writeStore }, fromApp, window: () => win, icon: ICON, changed: () => Quick.retray(),
+   open: place => showMain(main => main.webContents.send('calendar:open', place)), words: card => calendarWords(card),
+  });
   Lang.load();
   Browser.setup();
   Keys.load();
   Quick.setup({
-   fromApp, glass: GLASS, look, external, showMain, zoom: display => Size.zoom(display), icon: ICON, trayIcon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : 'icon.png'), stay: () => Routines.alive || Telegram.alive || WhatsApp.alive || Mobile.alive,
+   fromApp, glass: GLASS, look, external, showMain, zoom: display => Size.zoom(display), icon: ICON, trayIcon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : process.platform === 'darwin' ? 'trayTemplate.png' : 'icon.png'), stay: () => Routines.alive || Telegram.alive || WhatsApp.alive || Mobile.alive || Calendar.alive,
    preload: path.join(__dirname, 'preload.js'), page: path.join(ROOT, 'index.html'), languages,
   });
   // The Telegram bot (desktop/telegram.js): a message makes the main window unseen if it is not there and its page runs
@@ -592,7 +636,7 @@ if (process.argv.includes('--create-shortcut')) {
   Update.setup({ fromApp, window: () => win, busy: () => working || Quick.working });
   if (!Quick.startHidden) showMain();
  });
- app.on('window-all-closed', () => { if (!Quick.on && !Routines.alive && !Telegram.alive && !WhatsApp.alive && !Mobile.alive) app.quit(); });
+ app.on('window-all-closed', () => { if (!Quick.on && !Routines.alive && !Telegram.alive && !WhatsApp.alive && !Mobile.alive && !Calendar.alive) app.quit(); });
  app.on('before-quit', event => {
   Telegram.stop();
   WhatsApp.stop();

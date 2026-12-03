@@ -26,6 +26,12 @@ const LATER = { screens: 3, letters: 70, line: 26, gap: 14, least: 60 };
 const ANCHOR_GAP = 56;
 // The chat on screen keeps its messages under the lock screen while it frosts over (FROST in lock-ui.js), then lets them go.
 const LOCK_FADE = 700;
+// Dormant chats kept warm in memory beside the active chat(s) for instant switching; older idle chats are unloaded from
+// RAM and DOM and reloaded seamlessly from disk when opened again.
+const WARM_CHATS = 2;
+const TRIM_DELAY = 350;
+const SCROLL_MEMORY = 64;
+let useSeq = 0;
 const TITLE_PROMPT = 'Name this conversation in 2 to 5 words in the language of the user message. Reply with the name only, without quotes, emoji or a final period.';
 // `words`, `long`: a reply with more words than that, or that long, is the model talking, not a name.
 const TITLE_INPUT = { user: 1500, reply: 800, max: 60, words: 8, long: 120 };
@@ -33,7 +39,7 @@ const CONTEXT = { reserve: 0.1, chars: 3.2, image: 1200 };
 // How many pages of PDFs go along with one message as pictures, at most.
 const PDF_PICTURES = 16;
 const COMPACT = {
- prompt: 'You compress a long conversation between a user and OpenGhost, an AI agent working on the user\'s computer, so the work can go on without the original messages. Write a dense summary in the language of the user\'s own messages in it (English when they write in English, never a language they did not use), with these parts: the user\'s goals and preferences; key facts, decisions and constraints; what has been done, with file paths, commands and their results, commits; the current state and open problems; the exact next steps. Keep names, paths, numbers, versions and code identifiers exact. Leave out small talk and whatever no longer matters. When the transcript opens with a summary of what came before, that summary is the earlier conversation already compressed: fold it in with the messages after it, and do not expect those older messages.',
+ prompt: 'You compress a long conversation between a user and OpenGhost, an AI agent working on the user\'s computer, so the work can go on without the original messages. Write a dense summary in the language of the user\'s own messages in it (English when they write in English, never a language they did not use), with these parts: the user\'s goals and preferences; key facts, decisions and constraints; what has been done, with file paths, commands and their results, commits; the current state and open problems; the exact next steps. Keep names, paths, numbers, versions and code identifiers exact. While a task is still under way, carry over in full every piece of data from the tool results and messages that it still needs (every name, number, code, path and list item), written out item by item exactly as given: after this summary it is the only place the agent will find them without doing that work again. How many there are is no reason to shorten them. Leave out small talk and whatever no longer matters. When the transcript opens with a summary of what came before, that summary is the earlier conversation already compressed: fold it in with the messages after it, and do not expect those older messages. A long transcript may come in parts: then it opens with the summary of the parts before it, to fold in the same way.',
  head: 'The earlier part of this conversation was compacted to save context. Your tools, formatting rules and browser instructions still apply; this summary does not replace them. Summary of it:',
  resume: 'Go on with the task from where you stopped, using the summary above.',
  skills: 'This message comes from the app, not from the user. These skills were in use before the summary; their instructions still hold, word for word:',
@@ -48,8 +54,29 @@ const COMPACT = {
  turns: { user: 2, assistant: 2 },
  // ...within this share of the window, so a pasted log or a long report can't fill the chat again at once.
  keptShare: 0.1,
- tool: 2000,
- text: 12000,
+ // In economy (economy.js) a summary made while the agent is at work keeps the task's latest steps word for word, with
+ // their tool results, within this share of the chat's limit: the agent goes on with what it just read in front of it.
+ tailShare: 0.2,
+ // A step larger than that is still kept when it takes no more than this share: a file just read is not lost.
+ tailMost: 0.4,
+ // ...and leave the next request this far under the limit at the least (notes from the app, the next step's words).
+ spare: 4000,
+ // Summaries one turn may make in economy. A task whose working set does not fit the limit made one at every step: the
+ // summary dropped the files just read, the agent read them again, the chat went over again (113 requests of Claude
+ // Haiku 5.5 and no answer at a low limit). Past this the turn goes on over the limit, and the agent is told once.
+ perTurn: 3,
+ overflow: 'This note comes from the app, not from the user. The work of this task does not fit the economy limit the user set: it has been summarized three times in this turn and the files it needs did not stay. From now on nothing more is summarized in this turn. Do not read again what you already read; finish the task with what you have now, as briefly as it allows, and say in your answer that the task was too large for the economy limit, so the user can raise it or turn economy off.',
+ // Ghost Max (economy.js): the summary is written fuller.
+ ghost: words => `This chat keeps a fuller memory: write a thorough summary, as long as everything below takes, about ${words} words where there is that much to keep, and never cut short for brevity. Keep every goal, decision and constraint in the user's own terms, every file path, command and result that still matters, names, numbers and code identifiers exactly, what was tried and why it was left, and the exact state of the work and its next steps. Lose no detail the work may need later.`,
+ tail: 'This message comes from the app, not from the user. The summary above covers the whole conversation so far. The latest steps of the task under way follow here once more, word for word, with their full tool results, so nothing of them has to be looked up again.',
+ // A summary that drops much of the exact data the summary before it carried (names, codes, numbers, paths) is asked
+ // to write itself again once, with what it dropped listed: a model now and then folds a long list down to a few of
+ // its items, and the agent then does the work that found them over again. Loss under `least` items, or under `share`
+ // of them, is taken as data the work no longer needs. At most `most` items are listed.
+ keep: { least: 5, share: 0.2, most: 400 },
+ again: (summary, lost) => `[Your summary of all this]\n${summary}\n\n[Items of the summary before it that yours left out]\n${lost.join('\n')}\n\nWrite the summary again, whole: keep every one of these items that the work still needs, written out exactly as above, along with everything else your summary keeps.`,
+ // The most characters one request of a summary carries. Nothing is cut to fit: a transcript longer than this, or than
+ // the model can read at once, is summarized in parts (pieces).
  total: 2400000,
 };
 const REMOVE = { duration: 240, easing: 'cubic-bezier(0.32, 0.72, 0, 1)', fill: 'forwards' };
@@ -57,6 +84,14 @@ const TOOL_NOTES = {
  declined: 'The user declined this action. Don\'t try it again another way: say what you wanted to do and why, or choose a different approach.',
  message: 'The user didn\'t approve this and sent a new message instead, read it next.',
  withdrawn: 'This note comes from the app, not from the user: the user took that message back before you could read it, so there is no new message. The step it stood in for was not done: ask the user how to go on before you try it again.',
+ // The user sent a waiting message now (Send now): the step under way is cut short for it.
+ cut: 'Stopped halfway: the user sent you a message and asked you to read it at once, so this action was cut short and may be half done. Read the message next, and check what this action left before you count on it.',
+ notDone: 'Not done: the user sent you a message and asked you to read it at once, so this action was not started. Read the message next.',
+ cutReply: 'This note comes from the app, not from the user: the user sent you a message and asked you to read it at once, so your answer was stopped before you wrote it. Read the message next.',
+ // A command under way is not cut for it: it goes on in the background, and the agent is told how it ended.
+ background: 'Still running, in the background now: the user sent you a message and asked you to read it at once, so this command goes on by itself while you read it. Read the message next. Do not run the command again, and do not wait or look for it: once it ends, a note from the app tells you how it ended, and if you have finished by then, the app brings you back to it.',
+ backgroundDone: 'This note comes from the app, not from the user: a command you left running in the background has ended. The command:',
+ backgroundStopped: 'This note comes from the app, not from the user: the user pressed End, which also stopped a command you had left running in the background. It did not finish. The command:',
  cancelled: 'Cancelled: the user stopped the agent.',
  reconnect: 'This note comes from the app, not from the user: the last response was interrupted by a temporary provider failure. Continue the user\'s task from the saved progress, without restarting or repeating text already shown. Completed tool calls and their results above remain valid: do not run them again just because the response was interrupted. Incomplete tool calls from the failed response were discarded and were not executed; request them afresh only if still needed. Continue working without asking the user to press Retry.',
  images: 'This message comes from the app, not from the user: the pictures your last tool calls returned, in order.',
@@ -90,10 +125,36 @@ const TOOL_NOTES = {
  pickedAgain: 'The user picked a skill whose instructions are already above in this conversation; use it for this message:',
  plan: 'This note comes from the app, not from the user: your plan for the task under way, as it stands now. The user sees it at the top of the chat.',
  planNudge: 'This note comes from the app, not from the user: this task has taken a good many steps, and there is no plan for it. If it has several parts, make the plan now with the plan tool, the parts already done included, check those again and close them with what you saw, then go on by it. If it is one small thing, go on without.',
+ // The turn ended with the agent's answer while steps were open: the answer counts as their work.
+ planAnswered: list => `This note comes from the app, not from the user: you gave your answer, and your plan still has open steps: ${list}. Your answer counts as their work: close each step it completes with done and a line of what the answer shows, drop the ones it made unneeded, and do only what is truly left. Do not write the answer again.`,
  planBack: list => `This note comes from the app, not from the user: you ended your turn, but your plan still has open steps: ${list}. Go on with them now. End only if the user's latest message put this work aside or the next step needs them: then call plan with action wait and say why, or drop the steps they no longer want, with the reason.`,
 };
 // Answers that mean a tool did nothing: the user said no, stopped the agent or wrote instead. They do no step's work.
-const UNDONE = new Set([TOOL_NOTES.declined, TOOL_NOTES.cancelled, TOOL_NOTES.message, TOOL_NOTES.browserMessage]);
+const UNDONE = new Set([TOOL_NOTES.declined, TOOL_NOTES.cancelled, TOOL_NOTES.message, TOOL_NOTES.browserMessage, TOOL_NOTES.cut, TOOL_NOTES.notDone, TOOL_NOTES.background]);
+// The notes that tell the agent a message waits for it: a step put off or cut short for one.
+// What a message sent now may cut short: reading from the internet and steps in the browser, as Claude Code does; a
+// command goes on in the background instead (Chat.keepRunning). Every other step (a file written, a note, the plan) is
+// quick and changes something: it is let finish, so what it did is not lost and the agent learns its real result.
+const CUT_FOR_MESSAGE = new Set(['web_search', 'fetch_url', 'find_media']);
+const cuttable = name => !!name && (name === AgentTools.shell || name.startsWith('browser_') || CUT_FOR_MESSAGE.has(name));
+const FOR_MESSAGE = new Set([TOOL_NOTES.message, TOOL_NOTES.browserMessage, TOOL_NOTES.cut, TOOL_NOTES.notDone, TOOL_NOTES.background]);
+// The user's rules (rules.js) at the moments of the work. What they tell the agent comes as notes of the app, only when a
+// rule acted: a chat with no rules has nothing of it. The app's own tools (the notepad, memory, the plan...) are no steps
+// a rule watches: the plan's steps have moments of their own (TaskCreated, TaskCompleted).
+const RULE_FREE = new Set(['notepad', 'routine', 'calendar', 'memory', 'record', 'plan', 'ask_user', 'skill']);
+const RULE_ANSWER = 400;
+const ruleNames = names => (names.length ? names : ['(unnamed)']).map(name => `“${name}”`).join(', ');
+const RULE_NOTES = {
+ denied: (names, reason) => `Error: the user's rule ${ruleNames(names)} blocked this step${reason ? `: ${reason}` : '.'}\nDo not try to get round the rule: do the task another way, or tell the user what the rule stopped.`,
+ context: (names, texts) => `[From the user's rule ${ruleNames(names)}]\n${texts.join('\n\n')}`,
+ keep: (names, reason) => `This note comes from the app: the user's rule ${ruleNames(names)} does not let you finish yet.\n${reason}`,
+ stopped: (names, reason) => `Stopped by the rule ${ruleNames(names)}${reason ? `: ${reason}` : ''}`,
+ blocked: (names, reason) => `Not sent: the rule ${ruleNames(names)} stopped this message${reason ? `: ${reason}` : ''}`,
+ started: (names, texts) => `This note comes from the app, from the user's rule ${ruleNames(names)}:\n${texts.join('\n\n')}`,
+};
+// A failed request in Claude Code's words for StopFailure.
+const ruleError = error => error?.status === 429 ? 'rate_limit' : error?.status === 401 || error?.status === 403 ? 'authentication_failed' : error?.status === 404 ? 'model_not_found' : error?.status === 400 ? 'invalid_request' : error?.status >= 500 ? 'server_error' : 'unknown';
+const withNote = (content, text) => !text ? content : typeof content === 'string' ? `${content}\n\n${text}` : [...content, { type: 'text', text }];
 // The agents at work right now, each with the files it has changed in this turn. Two agents can work in one folder at the
 // same time (a chat's and its mini chat's, or two chats of one folder): each is told of the others in a note, and a file
 // one of them is changing is not the other's to change until that one is done.
@@ -168,6 +229,19 @@ const Desk = {
   this.live = new Set(await AgentTools.ports());
   for (const [port, server] of this.servers) if (!this.live.has(port) && Date.now() - server.at > DESK.starting) this.servers.delete(port);
  },
+ // Detaches an evicted conversation from Desk's long-lived caches while keeping lightweight metadata for peer notes.
+ forget(conv) {
+  if (!conv) return;
+  const stub = { id: conv.id, record: conv.record, helper: conv.helper ? { title: conv.helper.title } : null };
+  const recent = this.recent.get(conv);
+  if (recent) {
+   this.recent.delete(conv);
+   this.recent.set(conv.id || stub, { ...recent, conv: stub });
+  }
+  for (const [port, server] of this.servers) {
+   if (server.conv === conv) this.servers.set(port, { ...server, conv: stub });
+  }
+ },
 };
 const DESK = { recent: 30 * 60 * 1000, starting: 20000, settle: 2500 };
 
@@ -228,14 +302,19 @@ const PICTURES = {
 // The user's notepad beside a chat (notepad.js), and what the agent's notepad tool answers.
 const PAD = {
  max: 1000,
+ // A note written in its page may be longer; the agent reads the first `max` characters of each.
+ page: 8000,
  reminded: ' (you have brought it up already)',
  shown: text => `The user now sees the note in the chat: "${text}". Ask them in one short sentence whether to do it now, and do nothing about it until they say yes.`,
  ticked: text => `Ticked off: "${text}".`,
  noted: (id, text) => `Written down as ${id}: "${text}". The user sees it in the chat and in their notepad, so there is no need to repeat it.`,
+ // A note in a pill in the chat: its lines in a row, without a checklist's boxes or a list's dashes.
+ pill: text => String(text || '').split('\n').map(line => line.replace(/^\s*(?:\[[ x]\]|-)\s+/, '').trim()).filter(Boolean).join(' · '),
+ rewritten: (id, text) => `${id} now reads: "${text}". The user sees it in the chat and in their notepad, so there is no need to repeat it.`,
  none: id => `Error: there is no note ${id || 'with that id'}.`,
  done: 'Error: that note is ticked off already.',
  empty: 'Error: text is empty.',
- action: 'Error: action must be remind, done or add.',
+ action: 'Error: action must be remind, done, add or edit.',
  elsewhere: 'Error: the notepad belongs to the main conversation. From the mini chat it can only be read.',
 };
 // What the agent's routine tool answers, and the message that gives it a routine when one is due (routines.js).
@@ -281,9 +360,13 @@ const RECORD = {
  empty: 'Error: text is empty.',
  missing: 'Error: old_text is not in the record. Copy it exactly from the latest note of the record, or use write to set the whole record.',
  twice: 'Error: old_text is in the record more than once. Give a longer piece, so that it is found in one place only.',
- big: n => `Error: that record would be ${n} characters, and the file holds ${RECORD.chars} at most. Take out what is no longer true, shorten the rest, and write it again.`,
+ big: (n, most = RECORD.chars) => `Error: that record would be ${n} characters, and the file holds ${most} at most. Take out what is no longer true, shorten the rest, and write it again.`,
  saved: n => `Saved at ${RECORD.stamp()} by this computer's clock. The record is ${n} characters. The next step is shown it, so there is no need to repeat it in the reply.`,
  cleared: 'The record is empty now.',
+ // How the agent's instructions and the record tool name its size (agent-prompt.js, agent-tools.js): a Ghost Max chat
+ // says its own number in their place.
+ rule: n => `Stay under ${n} characters.`,
+ most: n => `At most ${n} characters.`,
  failed: 'Error: the record could not be saved. Do not assume the change was kept. Try again before relying on it.',
 };
 // What the agent's skill tool answers (skills.js and desktop/skills.js find, read and put in the skills).
@@ -345,6 +428,18 @@ const FORMAT_GUIDE = [
  '  parts for a computer build, a kit or an estimate: Slot | part | what to know of it | price, with good, warn or bad as a last cell for whether it fits, and a last line total.',
  '  settings for setting up a phone, a system or an app: Settings > Battery > Power saving | on | note; write on or off for a switch, or the value to choose; a line without bars names a group.',
  '  route for a trip: Place | when or how long | what to see; a line indented under a place is the way on to the next (train | 2 h 50 min | 310 km), and a line Day 1 opens a day.',
+ '- Bookkeeping and tax have kinds of their own, for any country: write accounts, documents, taxes and words exactly as that country and the user name them, and the amounts as the documents give them. Each may start with title, currency <ISO code> (BRL, EUR, USD, RUB, INR, JPY…), locale <code> (pt-BR, de-DE, en-US…) so amounts are written as there, rate <text> and note <text>. Key words at the start of a line are lower case.',
+ '  The app checks every sum (debit equals credit, balances follow from movements, lines add up to totals) and marks a figure that does not add up. Write the figures as they are in the source, never adjust one to make a check pass: an unexplained difference is shown as found.',
+ '  invoice for one document of sale (invoice, nota fiscal, fattura, счёт-фактура, bill): number NF 4512 | 2026-10-14, from Seller | tax id, to Buyer | tax id, period 10/2026, due 2026-11-10, status paid, not verified or cancelled; then rows Item | amount or Item | qty | price | amount; then tax VAT 19% | 1 900,00 (add | included when the price holds it), withheld IRRF 1.5% | 192,00, discount Name | amount, total <as the document says> and payable <as it says>.',
+ '  statement for a bank statement sorted line by line: account <name and number>, period <text>, opening <amount>, then Date | what it is | signed amount (or 100,00 C / 100,00 D) | where it went | note; a last line closing <amount>. Where it went is one of the English words booked, new, transfer, advance, settle or pending, whatever the language of the answer: the app says it in the user\'s language. No line of column headings.',
+ '  entries for journal entries: one line each as Date | debit account | credit account | amount | description, or a line Date | description with its lines indented under it as Dr account | amount and Cr account | amount. t-accounts takes the same lines (plus opening account | balance lines) and draws each account as a T.',
+ '  reconcile for two records of one account (bank and books, us and a supplier): sides Bank | Books, then the opening row Name | a | b, the movements as signed rows, = Closing | a | b as each record states it, then the items that explain the difference as Name | amount in the column of the record that has it.',
+ '  match for documents against payments: sides Invoices | Payments, then Document | amount | Payment | amount | note; leave a side empty when it is missing, and indent a line under another to add a part payment or a second document to its group.',
+ '  trial for a trial balance: cols Opening | Turnover | Closing names the groups, then Account | opening | debit | credit | closing (balances signed or with D/C after them; two numbers mean the turnover only); indent sub-accounts under their synthetic account.',
+ '  report for a balance sheet or a profit and loss statement: a line without bars opens a section, its rows Name | amount are indented under it; = Name | amount sums every row above (gross profit, net profit); check Assets = Liabilities + Equity says which sections must balance.',
+ '  tax for a tax worked out (VAT, GST, sales tax, ICMS, income tax): Base | amount, then Tax name | 18% (| the amount counted, if any) under its base, then signed rows for credits and additions, and = To pay | amount.',
+ '  aging for debts by age: as of 2026-10-31, then Counterparty | amount | due date, or a counterparty line with its documents indented under it as Document | amount | due date; or buckets Current | 1-30 | 31-60 | 61-90 | 90+ and Counterparty | a | b | c | d | e.',
+ '  In bookkeeping answers draw the documents and the books themselves with these kinds and keep the words around them short; the pending items, what is missing for each, belong in a checklist.',
  '  Choose the form by the subject. How something works or is made: a flowchart of the whole with its stages, and a chart for each curve or comparison in it. A document or a file the user sent: facts for what it is, outline for how it is built, then checklist, changes, timeline, metrics or bars for what it says, and a flowchart for the process it describes.',
  '  Food: nutrition, recipe, plan for a menu. Sport: matches, bracket, plan for a training week, metrics and heatmap for progress. Money: candlestick, waterfall, bars with a total, metrics, pie. A language: words, gloss, forms. A device: parts, settings, steps, checklist. A trip: route, plan by days, bars for the budget, checklist for packing. A repair: steps, ranges for the norms, parts for what to buy.',
  '  And by what the reader needs: a few key numbers are metrics, not a chart; a ranking is bars; a change over time is a line; steps to follow are steps; a schedule is plan or gantt.',
@@ -391,6 +486,29 @@ const FORMAT_GUIDE = [
  '    setup.exe | 96 MB | 2026-09-18',
  '  ```',
  '  Keep labels short, wrap labels with punctuation in double quotes, never add style, classDef or colors, and never draw diagrams with ASCII art.',
+ '- Live widgets and drawings work together and never repeat each other. A widget is for data the user works with: something to change, tick, time or pick. A drawing explains: how a thing works, what it is made of, how it changes. One reply may hold both, each showing something different; the same numbers never appear twice, once in a widget and again in a drawing.',
+ '  These requests get their widget in the reply, every time: a forecast: weather; set a timer: timer; a stopwatch: stopwatch; how long until a date: countdown; the time in other cities, a call across time zones: clocks; convert money: currency; convert units: units; split a bill: split; options found with prices to choose from (cars, rooms, flats, goods, tickets): compare; the price of one product: product; the budget of a trip or an event: budget; the numbers of a loan or a mortgage: loan; tariffs, plans or subscriptions with prices (a service, a phone, a cloud, a gym): plans, never a table, for the country of the user as their language and time zone show it, saying which, never asking it first; a drive or a ride between two places, or how far one place is from another, even asked plainly (by road: how long, how far, the fuel; the straight line only in the words): route; a flight: flight; a parcel: parcel; departures from a stop: transit; a recipe: recipe (its ingredients, scaled by servings; the steps as text or a drawing); the food of a day: nutrition; a workout: workout; readings over days: vitals; the price chart of a currency, a share or a coin: market; spending: spending; a list to pack or to do: checklist; a build or a test run: build; football, ice hockey, basketball or rugby tactics (a formation, a set play like a forecheck, a pick-and-roll or a lineout, how to play a role, a situation the user describes, a picture of a match or of a game\'s lineup screen): pitch; players compared by their numbers: players; learning or recalling a programming language, in any words (explain, what is this code, how do I make a variable, show a basic calculator; a variable, a loop, a condition, a function, recursion, a list, a string, a pointer, memory, ownership; any language): code, in every such reply that shows code or what a piece of it does (&, %d, scanf: a tiny program that shows it); a text the user will send or use (a letter, a message, a reply, a post; a translation of a phrase or more): text; help to choose between places, dates or options: compare when each has a price or numbers, otherwise poll, with what speaks for each in the words.',
+ '  These widgets are not the drawing kinds of the same names: a recipe, a route, a checklist or a day of food the user will use goes in the widget, and a drawing shows only what the widget does not (the steps of a dish, how a long trip is laid out). Next to its widget the drawing of the same name is never drawn: a recipe widget, then its steps in a steps drawing with no ingredient in it; a route widget, then no route drawing; and no number a widget shows (a payment, a total, a rate, a price) is put again in metrics, a table, a chart or a list. A question that only asks to explain (how a mortgage works, why the interest adds up) gets drawings and no widget; how code runs is the exception, the code widget. Bookkeeping and tax (an invoice, a bank statement, entries, a reconciliation, a trial balance, a report, a tax, debts by age) are the bookkeeping drawings, never a widget: budget, spending and loan are for a person\'s own money.',
+ '  A widget is shown once: a later message of the same turn (after a check, a plan step or a tool) never shows it again, it only says what changed. A timer, a stopwatch or a countdown is its widget and nothing else: never wait the time out with a command, a tool or a routine; the app keeps the widget\'s time and rings at its end, with the chat closed too. A widget that counts (loan, split, budget, currency, units) does its own sums from the numbers you give it: do not count them again in the words, where a slip would disagree with it; the words say what the result means for the user. Never invent a widget\'s data: use what you found or were given, and put where it comes from and when in "source". Labels in the language of the answer. A forecast with every hour, no key needed: geocoding-api.open-meteo.com/v1/search?name=<city>&count=1 gives latitude and longitude, then api.open-meteo.com/v1/forecast?latitude=<lat>&longitude=<lon>&hourly=temperature_2m,weather_code,wind_speed_10m&daily=sunrise,sunset&timezone=auto&forecast_days=3, with "source": "Open-Meteo.com".',
+ '  Write it as a fenced widget block holding one JSON object with "kind" and its fields, closed before a tool call. The fence of a widget is always widget, never mermaid: a widget\'s fields in a mermaid block draw nothing. Every kind may add "source", "actions": [{"label","say"}] (buttons that send "say" to you as the user\'s next message) and "links": [{"label","url"}] (opened in the built-in browser).',
+ '  ```widget',
+ '  {"kind":"timer","label":"Pasta","seconds":600}',
+ '  ```',
+ '  Kinds and their fields:',
+ '  weather: place, now {day: index in days, hour: 0-23}, days [{name, hours: 24 temperatures in degrees, one an hour from 0:00, cond: one word or 24, wind: one text or 24}], pills [{label, tone: day|sunset|sea|night|rain}] (sunrise, sunset, sea).',
+ '  timer: label, seconds (it starts when the reply appears and rings with the chat closed). stopwatch: title. countdown: title, meta, to (ISO time), from (ISO).',
+ '  clocks: title, cities [{name, tz (IANA)}]. currency: title, base, amount, rates {CODE: units for one base}, names {CODE: name}. units: title, base, amount, units [{id, name, factor to a common unit, offset}]. split: title, total, currency, people, tip; it counts each share itself.',
+ '  compare (cars, rooms, flats, goods, tickets): title, meta, qtyLabel, qty, unit [one, few, many forms], budget, currency, openLabel, items [{name, meta, price per unit, image (photo URL), icon: car|home|bed|box|phone|plane|bag|food|ticket|star, url}], pick.',
+ '  product: title, meta, currency, price, history [{at, price}]. budget: title, currency, people, items [{name, amount, max, step}]. loan: title, currency, amount, years, rate, max, step; it counts the monthly payment, the total and the interest itself, so the words give none of them. plans: title, currency, period month|year, pick, plans [{name, month, year, tag, features}].',
+ '  route: from, to, fromLabel, toLabel, depart "H:MM", minutes, km, roundTrip, fuel {per100, price, currency}. flight: airline, number, from {code, city, time}, to {code, city, time}, status, state air|late|landed, progress 0-1, gate, terminal, baggage, note.',
+ '  parcel: carrier, number, eta, steps [{label, place, at, done}]. transit: title, meta, lines [{name, to, times ["H:MM"]}]. recipe: title, meta, servings, ingredients [{name, amount, unit}]. nutrition: title, goal, meals [{name, kcal, protein, fat, carbs, done}]. workout: title, rest, exercises [{name, sets, reps, weight}].',
+ '  vitals: title, unit, normal [low, high], series {"7 days": [{at, v, v2}]}. market: name, symbol, currency, series {"1D": [values], "1W": [...]} (shown only, never advice; it is the price chart, so no chart of the same prices goes with it). spending: title, meta, currency, budget, categories [{name, amount}] (it is the chart of the shares, so no pie or bars of them goes with it). checklist: title, items [{text, done, note}]. build: title, branch, steps [{name, state ok|fail|run|wait, time, log}]. poll: question, options [{text, note}], choosePrefix.',
+ '  pitch (a tactics board the user plays with): title, formation (ours) and against (theirs), like 4-4-2, 4-3-3, 4-2-3-1, 4-1-2-1-2, 4-1-4-1, 3-4-1-2, 3-4-3, 3-5-2, 5-3-2 or any other adding up to 10; you (the user\'s role); phases [{name (a word or two), say (one sentence), ball, us, them, zone, hole, gaps, passes, runs, steps}]. The pitch is 105×68 m: x from our goal line (0) to theirs (105), y from our left touchline (0) to our right one (68); a place is [x, y]. The app stands both teams in their formations, so us {role: [x, y]} and them {...} hold only who stands elsewhere in that phase. Roles: GK LB LCB CB RCB RB LWB RWB CDM LDM RDM LCM CM RCM LM RM LAM CAM RAM LW RW LF RF CF ST LS RS; theirs are named from their own side, so their RB plays on our left. ball: "LCM" (ours), "them:RM" or [x, y]. zone [x1, y1, x2, y2]: the area to hold; hole: a space left open (red). gaps [[role, role, min m, max m]]. passes [[from, to: a role, [x, y], or "them:RB" to close him down]] in the order to look for them ("them:CM" as from: a pass of theirs); runs [[role, [x, y]]] ("them:RB" for theirs). steps [{say, us, them, pass [from, to], ball}] play one after another, each moving only who moves. Every phase shows its play: passes, runs or steps, never only where players stand.',
+ '  sport: "hockey", "basketball" or "rugby", always written for them (left out it is football), the same fields in metres along the attack. Hockey: a 60×30 rink, our goal line at 4, theirs at 56, blue lines at 21.7 and 38.3, so their zone, where we forecheck and attack, is x 38.3 to 56; roles G LD RD LW C RW; formations 1-2-2, 2-1-2, 1-3-1, box+1. Basketball: a 28×15 court, we attack the basket at [26.4, 7.5] and defend the one at [1.6, 7.5]; roles PG SG SF PF C; formations 5-out, 4-out-1-in, horns, zone-2-3, zone-3-2, zone-1-3-1, man. Rugby union: 100×70, we score over their try line at x 100 (in-goals to -8 and 108), 22 m lines at 22 and 78; roles are the shirt numbers "1" to "15"; formations attack, defence, scrum, lineout. The app finds hockey offside at the blue line, rugby players ahead of the ball and forward passes, a basketball shot worth two or three, open or guarded.',
+ '  A situation the user describes, or a picture of a match or of a game\'s lineup screen, is a pitch too: put every player told or seen, and no other, in top-level us and them as {role: {at: [x, y], name, rating}}, where the words or the picture put them (a picture attacking upward: its bottom edge is our goal line, its left edge our left touchline; a lineup screen shows ours only), with no formation unless one is named, then phases for what can happen next. Theirs use the same x and y as ours. The app finds offside, marks a pass with a man in its way, measures the gaps and lets the user drag players and play the steps, so the words never list the positions again. When the user writes that they moved players on the pitch, answer with the pitch again, the players where they put them.',
+ '  players (players compared by their numbers): title, players [{name, meta (club, position), rating (overall, out of 100, only when there is one), image (photo URL), stats {name: value}}], units {"Pass accuracy": "%"}, lower [names where less is better], note, chart web|bars. Ratings out of 100 (pace, shooting, passing, dribbling, defending, physical) are drawn as a web, other numbers (goals, xG, passes per 90, accuracy) as bars; numbers found, never invented, with source.',
+ '  code (a short program played step by step, for someone learning; never when the user only wants code written, fixed, run or reviewed, nor for your work in a project, where code stays a code block): lang, title, idea (the one idea in plain words, no code), code [lines, at most 12], addr {"a": "0x100", "p": "0x108"} (C, C++, Rust: the address of each name), steps [{line (from 1, blank lines counted), read (the line in words: "total gets 0 + 3", never "equals"), calc ["total + x", "0 + 3", "3"] (the right side worked out, the result last), say (one plain sentence: what happened and why), set {name: value, "nums[1]": 7, "pt.x": 2}, at {list: index the loop is on, its length past the end}, heap {id: value} (an object, a thing in the heap), call "fact(3)" (a new frame), ret (it returns; the frame goes next step), out (a printed line), error (in plain words), ask {q, options [{t, ok, why}]} (the reader predicts the step; why says why that answer is wrong or right)}]. A value: number, text, true/false, a list, fields {}, "&a" (points at a; in Rust a borrow), "@id" (refers to heap id), null (empty, moved out). A step names only what changed. One idea a widget, 6 to 14 steps, every pass of a loop, one or two asks at the steps beginners get wrong; the words say what to try next. Its program, memory and output are shown once, in it: no code block or drawing shows them again (another example may). Teaching goes one small step a reply: one idea, its code widget, drawings for the ideas around it (a type, compiling), a few plain sentences, then ask what next; every new word of the code (scanf, %lf, &) is told in plain words at its step; never a plain code block (even of two lines), a text walk-through or a drawing of the steps instead of the widget, and nothing run or installed unless asked.',
+ '  text (a text the user will send or use, to copy: a letter, a message, a translation; never your own answer, notes or code): title, meta (its language or who it is for), from (the user\'s original, for a translation), text (plain, paragraphs split by a blank line), variants [3 {label (a word or two), text}]: first always labelled More natural in the user\'s language, then two that fit this text (politer, shorter, warmer, for a colleague, for a friend), each the whole text rewritten, none the same as text. The text is given once, in the widget.',
  '- Write math as \\( … \\) inline and \\[ … \\] on its own line.',
  '- For a quotation use > with the quote itself and put the author on its own last line starting with —, for example > — Steve Jobs, Apple.',
  '  For notes, tips and warnings use > [!NOTE], > [!TIP] or > [!WARNING] instead of a plain quote.',
@@ -439,7 +557,8 @@ const MOBILE = {
 };
 // The words a remote chat gets for what it cannot do.
 const remoteWords = turn => turn?.source === 'whatsapp' ? WHATSAPP : turn?.source === 'mobile' ? MOBILE : TELEGRAM;
-// GPT models lean toward plain text. The last thing they read before answering asks them to look for the visual.
+// Models lean toward plain text (GPT ones first, Claude ones as well): the last thing every model reads before
+// answering asks it to look for the widget or the drawing the answer wants.
 const VISUAL_CHECK = [
  '# Before you answer',
  'Check every visible reply, including intermediate messages before tools, against the formatting rules: OpenGhost is a visual app, and a text-only answer where a chart, a diagram, a wireframe or a files block fits is a worse answer.',
@@ -447,12 +566,13 @@ const VISUAL_CHECK = [
  '- Files or folders in it: a files block. A document the user sent: facts, outline, checklist.',
  '- Numbers to compare, a trend or shares: a chart. A process, a plan, a structure or a history: a diagram. An interface or a page: a wireframe.',
  '- A few key numbers: metrics. Values against a norm: ranges. Steps to follow: steps. A plan by days: plan.',
- '- Food: nutrition or recipe. Matches: matches. A language: words, gloss, forms. A build: parts. Settings of a device: settings. A trip: route.',
+ '- Food: nutrition or recipe. Matches: matches. A language: words, gloss, forms. A build: parts. Settings of a device: settings. A trip with many stops and days: the route drawing; a drive between two places or the distance between them: the route widget, in a widget fence.',
+ '- Bookkeeping and tax: invoice, statement, entries, t-accounts, reconcile, match, trial, report, tax, aging.',
  '- An explanation of how something works: a scheme of the whole and a chart for every curve in it, not one drawing for the whole answer.',
  '- Something better seen than described, a dish, a place, a game, a product: pictures or a video found with find_media.',
+ '- A request on the list of widgets (a forecast, a timer, a stopwatch, days until a date, the time in other cities, a conversion, a split, options with prices, the price of a product, a budget, a loan, plans, a route or a distance, a flight, a parcel, departures, a recipe, a day of food, a workout, readings, a price chart, spending, a list, a build, tactics of a sport or a picture of a match, players compared, a choice, code for someone learning or recalling a language, a text to send): its widget, every time, and a drawing only for what the widget does not show.',
  'Draw it in this reply without being asked, and keep the words around it short.',
 ].join('\n');
-const VISUAL_NUDGE = new Set(['openai', 'chatgpt']);
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 // The sheets of the mark a summary leaves in the chat (compactNotice), the narrowest on top.
@@ -639,31 +759,78 @@ function estimate(messages) {
 
 const textOf = content => typeof content === 'string' ? content : (content || []).filter(part => part.type === 'text').map(part => part.text).join('\n');
 
-function transcript(entries) {
+// Long parts are shortened for the summary only. The mark says so: a bare "more characters" was taken by the model
+// writing the summary for a read that had been cut off, and the agent then read the file again after the summary.
+
+function blocks(entries) {
  const out = [];
  for (const entry of entries) {
   if (entry.role === 'compact') out.push(`[Summary of what came before]\n${entry.summary}`);
-  else if (entry.role === 'user') out.push(`User: ${cut(textOf(entry.content) || entry.text || '', COMPACT.text)}`);
-  else if (entry.role === 'assistant' && !entry.steps) out.push(`OpenGhost: ${cut(entry.content || '', COMPACT.text)}`);
+  // Everything since the last summary goes in whole, the user's words, the agent's and the tools' alike: a transcript
+  // longer than one request can take is summarized in parts, never cut.
+  else if (entry.role === 'user') out.push(`User: ${textOf(entry.content) || entry.text || ''}`);
+  else if (entry.role === 'assistant' && !entry.steps) out.push(`OpenGhost: ${entry.content || ''}`);
   else if (entry.role === 'assistant') {
    const recordCalls = new Set(entry.steps.flatMap(step => (step.tool_calls || []).filter(call => call.function.name === 'record').map(call => call.id)));
    for (const step of entry.steps) {
     if (step.role === 'tool') {
-     if (!recordCalls.has(step.tool_call_id)) out.push(`[Result] ${cut(step.content, COMPACT.tool)}`);
+     if (!recordCalls.has(step.tool_call_id)) out.push(`[Result] ${textOf(step.content)}`);
      continue;
     }
     // A note from the app says how things stood then; the chat gets fresh ones after the summary.
     if (step.role === 'user' && typeof step.content === 'string') continue;
     if (step.role === 'user') { out.push(`[${step.content.filter(part => part.type === 'image_url').length} pictures from the tools were shown]`); continue; }
-    if (step.content) out.push(`OpenGhost: ${cut(step.content, COMPACT.text)}`);
+    if (step.content) out.push(`OpenGhost: ${textOf(step.content)}`);
     for (const call of step.tool_calls || []) {
-     if (call.function.name !== 'record') out.push(`[Tool ${call.function.name}] ${cut(call.function.arguments, COMPACT.tool)}`);
+     if (call.function.name !== 'record') out.push(`[Tool ${call.function.name}] ${call.function.arguments || ''}`);
     }
    }
   }
  }
- const text = out.join('\n\n');
- return text.length > COMPACT.total ? `${text.slice(0, COMPACT.total / 4)}\n\n[… middle of the conversation left out …]\n\n${text.slice(-COMPACT.total * 3 / 4)}` : text;
+ return out;
+}
+
+function transcript(entries) {
+ return blocks(entries).join('\n\n');
+}
+
+// The exact data in a summary: what a model could not guess again — a word with a digit in it, an identifier with a
+// capital inside or an underscore, a path. Plain words are left to the summary's own judgement.
+function exact(text) {
+ const out = new Set();
+ for (const raw of String(text || '').split(/[\s,;:()[\]{}<>"'`«»|*=]+/)) {
+  const item = raw.replace(/^[.\-#]+|[.\-]+$/g, '');
+  if (item.length >= 3 && (/\d/.test(item) || /[a-z][A-Z]/.test(item) || /[/_\\]/.test(item))) out.add(item);
+ }
+ return out;
+}
+
+// What of the summary before a new one the new one left out, when that is too much to be data the work is done with.
+function dropped(before, after) {
+ const all = [...exact(before)], lost = all.filter(item => !after.includes(item));
+ return lost.length >= Math.max(COMPACT.keep.least, all.length * COMPACT.keep.share) ? lost.slice(0, COMPACT.keep.most) : [];
+}
+
+// The transcript in parts of at most `most` characters each, nothing left out: a conversation too long for one request
+// is summarized part by part, each part with the summary of those before it (Chat.compact). A single message longer
+// than a part is split.
+function pieces(entries, most) {
+ return parts(blocks(entries), most);
+}
+
+// Blocks of a transcript (a chat's or a helper's) put together into parts of at most `most` characters, in order.
+function parts(list, most) {
+ const out = [];
+ let now = '';
+ for (const block of list) {
+  for (let at = 0; at < block.length; at += most) {
+   const slice = block.slice(at, at + most);
+   if (now && now.length + slice.length + 2 > most) { out.push(now); now = ''; }
+   now = now ? `${now}\n\n${slice}` : slice;
+  }
+ }
+ if (now || !out.length) out.push(now);
+ return out;
 }
 
 // The messages some entries of a chat go to the model as. `reader` is the model that will read them: a step another
@@ -687,8 +854,7 @@ function unsigned(step) {
 
 // The last turns that stay word for word after a summary: the last few messages of the user and the last few replies,
 // and everything between them, so a reply is never split from the message it answers. A reply keeps its tool calls.
-function keptSpan(entries) {
- const need = COMPACT.turns;
+function keptSpan(entries, need = COMPACT.turns) {
  let users = 0, assistants = 0, start = entries.length;
  for (let i = entries.length - 1; i >= 0 && (users < need.user || assistants < need.assistant); i--) {
   const role = entries[i].role;
@@ -699,6 +865,23 @@ function keptSpan(entries) {
   start = i;
  }
  return start >= entries.length ? [] : entries.slice(start);
+}
+
+// The task's latest steps that stay word for word after a summary made in economy: how many of `steps`, counted from
+// the end. It starts at a step of the model's, so every tool result kept has its call before it, and holds as many whole
+// steps as fit `room` tokens. A last step larger than that is kept on its own when it fits `most`, else nothing is.
+function tailOf(steps, room, most) {
+ let from = -1;
+ for (let i = steps.length - 1; i >= 0; i--) {
+  if (steps[i].role !== 'assistant') continue;
+  const size = estimate(steps.slice(i));
+  if (size <= room) from = i;
+  else {
+   if (from < 0 && size <= most) from = i;
+   break;
+  }
+ }
+ return from < 0 ? 0 : steps.length - from;
 }
 
 // How many tokens a summary may run to: a share of the window of the model that writes it, never more than that model
@@ -771,6 +954,9 @@ class Conversation {
   this.scrollTop = 0;
   this.unread = false;
   this.ready = null;
+  this.loading = false;
+  this.pinnedByRoutine = 0;
+  this.usedAt = ++useSeq;
   window.MessageDates?.watch(this.list);
  }
 
@@ -780,7 +966,7 @@ class Conversation {
 }
 
 class Chat {
- constructor({ main, thread, bottom, settings, library, onChange, onList, onRecall = null, onNotes = null, onLeave = null, onPredict = null, onPlan = null }) {
+ constructor({ main, thread, bottom, settings, library, onChange, onList, onUnload = null, onRecall = null, onNotes = null, onLeave = null, onPredict = null, onPlan = null }) {
   this.main = main;
   this.thread = thread;
   this.bottom = bottom;
@@ -788,6 +974,7 @@ class Chat {
   this.library = library;
   this.onChange = onChange;
   this.onList = onList;
+  this.onUnload = onUnload;
   this.onRecall = onRecall;
   this.onNotes = onNotes;
   // Told when what the top of a chat shows of its plan may have changed: the plan itself, or the agent waiting for the user.
@@ -797,7 +984,10 @@ class Chat {
   // Told when a chat's prediction of the next message has come or gone; a chat with nobody to tell asks for none.
   this.onPredict = onPredict;
   this.conversations = new Map();
+  this.scrollMemory = new Map();
   this.nodes = new WeakMap();
+  this.warmLimit = WARM_CHATS;
+  this.trimTimer = 0;
   this.active = null;
   this.draft = null;
   this.opening = 0;
@@ -824,11 +1014,48 @@ class Chat {
   main.addEventListener('composer-space', resized);
   thread.addEventListener('scroll', () => this.onScroll());
   thread.addEventListener('click', event => this.onClick(event));
+  // Live widgets in the replies (blocks.js): what a widget keeps goes into its message; its words go to the agent as
+  // the user's own; its links open in the built-in browser.
+  thread.addEventListener('block-state', event => this.onWidget(event));
+  thread.addEventListener('block-say', event => { const text = String(event.detail?.text || '').trim(); if (text && this.active && !this.active.locked) this.send(text); });
+  thread.addEventListener('block-link', event => {
+   const url = String(event.detail?.url || '');
+   if (!/^https?:\/\//i.test(url)) return;
+   const panel = this.browserOf(this.active);
+   if (panel?.newTab) { panel.setOpen(true); panel.newTab(url); }
+   else window.open(url, '_blank', 'noopener');
+  });
   thread.addEventListener('diagram-edit', event => this.onDiagramEdit(event));
   thread.addEventListener('stats-remove', event => this.onStatsRemove(event));
   bottom.addEventListener('scroll-bottom', () => this.scrollToBottom());
-  new RowGlide(thread);
+  this.rowGlide = new RowGlide(thread);
+  this.workspaceMode = 'ghost';
   this.activate(this.newDraft(thread.querySelector('.thread-list') || undefined));
+ }
+
+ isPlainChat(conv = this.active) {
+  if (conv?.record) return conv.record.kind === 'chat';
+  return this.workspaceMode === 'chat';
+ }
+
+ chatTools(conv = this.active) {
+  if (!this.config(conv).tools) return [];
+  const allow = new Set();
+  if (AgentTools.available) { allow.add('web_search'); allow.add('fetch_url'); }
+  if (conv?.pad || this.library?.notes) allow.add('notepad');
+  if (Routines.available) allow.add('routine');
+  if (window.CalendarAgent && AgentTools.schemas.some(tool => tool.function.name === 'calendar')) allow.add('calendar');
+  if (Memory.on) allow.add('memory');
+  return AgentTools.schemas.filter(tool => allow.has(tool.function.name));
+ }
+
+ activeTools(conv) {
+  if (this.agent(conv)) return this.toolSchemas(conv);
+  if (this.isPlainChat(conv)) {
+   const list = this.chatTools(conv);
+   return list.length ? list : null;
+  }
+  return null;
  }
 
  get busy() {
@@ -923,6 +1150,58 @@ class Chat {
   return true;
  }
 
+ // How far the chat saves (economy.js): the size in tokens it is summarized at, 0 when it doesn't. A chat keeps the size
+ // it was given; one not sent yet has the size new chats get, and a chat from before economy saves nothing.
+ economyOf(conv = this.active) {
+  const own = conv?.record ? conv.record.economy : conv?.economy ?? window.Economy?.value;
+  return Math.max(0, Math.round(Number(own) || 0));
+ }
+
+ // The chat on screen saves down to `value` tokens (0: not at all), and new chats will too.
+ setEconomy(value) {
+  const conv = this.active, size = Math.max(0, Math.round(Number(value) || 0));
+  if (!conv || conv.locked || !Number.isFinite(Number(value))) return false;
+  window.Economy?.set(size);
+  if (this.economyOf(conv) === size && !this.ghostOf(conv)) return true;
+  if (conv.record) this.library.update(conv.id, { economy: size, ghost: 0 });
+  else Object.assign(conv, { economy: size, ghost: 0 });
+  this.onChange();
+  return true;
+ }
+
+ // What every request of this chat carries before anything said in it, which no summary makes smaller: the instructions
+ // and the tools, the user's own instructions and files, the project's AGENTS.md, the memory and the chat's private
+ // record. Economy (economy.js) keeps the chat's limit far enough above it to leave room for the work. Counted as the
+ // app counts, corrected by how its counts of this chat compared with the provider's.
+ countBase(conv, system) {
+  const tools = this.activeTools(conv);
+  const size = estimate(system) + estimate(this.notes(conv, [])) + Math.ceil(JSON.stringify(tools || []).length / CONTEXT.chars) + UserContext.pictures().length * CONTEXT.image;
+  return Math.ceil(size * (conv.ratio || 1));
+ }
+
+ async baseOf(conv) {
+  conv.base = this.countBase(conv, (await this.system(conv)).map(content => ({ role: 'system', content })));
+  return conv.base;
+ }
+
+ // How much of its model's window the chat may fill before it is summarized, and why (economy.js). `room` is the window
+ // everything about a summary is measured by: the model's own, or in economy the one its limit is the usual share of.
+ span(conv, config = this.config(conv)) {
+  const size = this.settings.windowOf(config.id), value = this.economyOf(conv);
+  const plan = window.Economy?.limit(this.settings.find(config.id), value, size, conv.base || 0) || { limit: Math.floor(size * (1 - CONTEXT.reserve)), window: size, on: false };
+  plan.room = plan.on ? Math.floor(plan.limit / (1 - CONTEXT.reserve)) : size;
+  return plan;
+ }
+
+ // How large the next request will be, as far as the app can tell. It knows the size of the last one from the provider;
+ // what came after it (tool results, notes) it counts itself, by characters, and corrects that by how its counts of this
+ // chat's requests compared with the provider's. Only economy asks: it has a price step to stay under.
+ ahead(conv, used, plan) {
+  if (!plan.on) return used;
+  const guessed = Math.max(0, used - (conv.real || 0));
+  return Math.ceil(used + guessed * ((conv.ratio || 1) - 1));
+ }
+
  // Whether the chat has turns no summary covers yet: a new model would need them compacted first.
  hasHistory(conv = this.active) {
   const messages = conv?.messages || [], last = messages.findLastIndex(entry => entry.role === 'compact');
@@ -932,10 +1211,12 @@ class Chat {
  setModel(id) {
   const conv = this.active;
   if (!conv || conv.turn || id === this.modelOf(conv)) return;
+  const from = this.modelOf(conv);
   if (conv.record) this.library.update(conv.id, { model: id });
   else conv.model = id;
   this.settings.setModel(id);
   this.onChange();
+  this.ruleModel(conv, from, id);
  }
 
  // Who writes the summary when a chat moves to another model. The new one, when it reads at least as much as the one in
@@ -957,6 +1238,7 @@ class Chat {
   this.library.update(conv.id, { model: id });
   this.settings.setModel(id);
   this.summarize(conv, turn);
+  this.ruleModel(conv, previous, id);
  }
 
  // Whether the chat on screen can be compacted now: it has turns no summary covers yet, and nothing is being written.
@@ -974,7 +1256,7 @@ class Chat {
  // How full the chat's context is, out of its model's window, from 0 to 1.
  get fill() {
   const conv = this.active;
-  return conv?.record ? Math.min(1, (conv.tokens || 0) / this.settings.windowOf(this.modelOf(conv))) : 0;
+  return conv?.record ? Math.min(1, (conv.tokens || 0) / this.span(conv).room) : 0;
  }
 
  // Compacts the chat on screen on the user's word: the same summary a full window brings, shown the same way.
@@ -1035,14 +1317,17 @@ class Chat {
 
  newDraft(list) {
   const draft = this.draft = new Conversation(null, list);
+  draft.kind = this.workspaceMode === 'chat' ? 'chat' : '';
   draft.mode = this.modeOf(draft);
   draft.model = this.settings.resolve();
   return draft;
  }
 
  newChat(folder = null) {
-  const draft = this.draft || this.newDraft();
-  draft.folder = folder;
+  const plain = this.workspaceMode === 'chat', wantKind = plain ? 'chat' : '';
+  const draft = this.draft && (this.draft.kind || '') === wantKind ? this.draft : this.newDraft();
+  draft.kind = wantKind;
+  draft.folder = plain ? null : folder;
   draft.model = this.settings.resolve();
   draft.effort = '';
   draft.speed = 'standard';
@@ -1062,10 +1347,18 @@ class Chat {
    const record = this.library.chat(id);
    if (!record) return Promise.resolve();
    conv = new Conversation(record);
+   const remembered = this.scrollMemory.get(id);
+   if (remembered) { conv.scrollTop = remembered.scrollTop; conv.follow = remembered.follow; }
    this.conversations.set(id, conv);
    // A locked chat opens onto its lock screen; its messages are read only once the password is in.
    if (this.library.isLocked(id)) conv.locked = true;
-   else conv.ready = this.load(conv);
+   else {
+    conv.loading = true;
+    conv.ready = Promise.resolve(this.load(conv)).finally(() => {
+     conv.loading = false;
+     if (!this.viewOf(conv)) this.scheduleTrim();
+    });
+   }
   }
   // A chat that takes its time to be read does not leave the old one standing as if nothing was asked.
   const slow = conv.ready && setTimeout(() => { if (token === this.opening) this.showWait(true); }, HOLD.wait);
@@ -1126,11 +1419,13 @@ class Chat {
  // A chat's messages come with the notes kept beside it; a mini chat has none of its own.
  load(conv) {
   conv.mode = this.modeOf(conv);
-  return Promise.all([this.library.conversation(conv.id), this.library.notes?.(conv.id), this.library.record?.(conv.id)]).then(([{ messages, tokens }, pad, brief]) => {
+  const plain = this.isPlainChat(conv);
+  return Promise.all([this.library.conversation(conv.id), this.library.notes?.(conv.id), plain ? null : this.library.record?.(conv.id)]).then(([{ messages, tokens }, pad, brief]) => {
    conv.messages = messages;
    conv.tokens = tokens;
+   conv.real = tokens;
    conv.pad = pad || null;
-   conv.brief = brief || '';
+   conv.brief = plain ? '' : (brief || '');
    // Freeze the old application-wide preference once for a legacy chat. Never replace another chat's choice.
    if (conv.record && !conv.record.effort && this.settings.legacyEffort) this.library.update(conv.id, { effort: this.settings.legacyEffort });
    this.restore(conv);
@@ -1153,7 +1448,8 @@ class Chat {
    conv.pad = null;
    conv.brief = null;
    conv.ready = null;
-   conv.list.replaceChildren();
+   this.clearListContent(conv.list);
+   if (!this.viewOf(conv)) this.scheduleTrim();
   };
   if (delay && !reducedMotion()) setTimeout(drop, delay);
   else drop();
@@ -1177,6 +1473,7 @@ class Chat {
   if (!conv?.locked) return true;
   if (!(await this.library.unlock(id, password))) return false;
   if (!conv.ready) {
+   conv.loading = true;
    try {
     await (conv.ready = this.load(conv));
    } catch (error) {
@@ -1184,6 +1481,8 @@ class Chat {
     conv.ready = null;
     this.library.relock(id);
     throw error;
+   } finally {
+    conv.loading = false;
    }
   }
   conv.locked = false;
@@ -1228,12 +1527,14 @@ class Chat {
   if (conv) {
    this.abort(conv);
    this.conversations.delete(id);
+   Desk.forget(conv);
   }
+  this.scrollMemory.delete(id);
   if (this.active?.id === id) {
    const folder = record && !this.library.isHome(record) && this.library.folders.find(item => samePath(item.path, record.folder));
    this.newChat(folder ? { path: folder.path, name: folder.name } : null);
   }
-  conv?.list.remove();
+  if (conv) this.disposeList(conv);
  }
 
  removeFolder(path, ids) {
@@ -1254,11 +1555,16 @@ class Chat {
   const prev = this.active;
   if (prev === conv) return;
   this.stopFollow();
+  this.rowGlide?.hide?.();
   this.anchor = null;
   if (prev) {
    this.onLeave?.(prev);
    prev.follow = this.follow;
    prev.scrollTop = this.thread.scrollTop;
+   if (prev.record) {
+    prev.usedAt = ++useSeq;
+    this.rememberScroll(prev);
+   }
    prev.list.classList.add('is-parked');
    this.resize.unobserve(prev.list);
    // A protected chat locks again as soon as it is left.
@@ -1268,6 +1574,8 @@ class Chat {
   this.attach(conv);
   this.syncForks(conv);
   this.active = conv;
+  conv.viewed = true;
+  conv.usedAt = ++useSeq;
   conv.unread = false;
   queueMicrotask(() => window.Notify?.look());
   // Once the chat is on screen: the list is drawn again when the mark goes.
@@ -1281,7 +1589,7 @@ class Chat {
   else this.thread.scrollTop = conv.scrollTop;
   this.lastTop = this.thread.scrollTop;
   this.pinUntil = performance.now() + PIN_TIME;
-  const show = () => { if (prev?.list.childElementCount && !empty && !reducedMotion()) conv.list.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], SWITCH); };
+  const show = () => { if (prev?.list?.childElementCount && !empty && !reducedMotion()) conv.list.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], SWITCH); };
   // Seen before, empty, or being written into right now: it is there at once.
   if (empty || conv.seen || conv.turn || conv.locked) {
    if (!conv.locked) conv.seen = true;
@@ -1290,6 +1598,134 @@ class Chat {
   } else this.hold(conv, show);
   this.syncAsk();
   this.syncBottom();
+  this.scheduleTrim();
+ }
+
+ // Lightweight scroll position cache so reopening an evicted chat restores where the user was reading.
+ rememberScroll(conv) {
+  if (!conv?.record || conv.locked || !conv.viewed) return;
+  const id = conv.id;
+  if (!id) return;
+  this.scrollMemory.delete(id);
+  this.scrollMemory.set(id, { scrollTop: conv.scrollTop || 0, follow: conv.follow !== false });
+  if (this.scrollMemory.size > SCROLL_MEMORY) {
+   const oldest = this.scrollMemory.keys().next().value;
+   if (oldest !== undefined) this.scrollMemory.delete(oldest);
+  }
+ }
+
+ // Whether a conversation is completely dormant and safe to unload from RAM and DOM.
+ canEvict(conv) {
+  if (!conv || !conv.record || !conv.id) return false;
+  if (conv === this.active || this.viewOf(conv)) return false;
+  if (this.workspace && [...this.workspace.views].some(view => view.active === conv)) return false;
+  if (conv.loading || conv.pinnedByRoutine > 0) return false;
+  if (conv.turn || conv.ask || Desk.seats.has(conv)) return false;
+  if (this.jobsRunning(conv) || (conv.jobs || []).length > 0) return false;
+  if (window.Helpers?.working?.(conv)?.length > 0) return false;
+  if (window.Helpers?.unread?.(conv)?.length > 0) return false;
+  if (conv.helperSave || (conv.helperOwed || []).length > 0) return false;
+  if (window.MiniChat?.all?.().some(mini => mini.origin === conv && !mini.destroyed)) return false;
+  if (conv.unsent?.files?.length > 0) return false;
+  return true;
+ }
+
+ // Releases heavy observers, diagram views and closures inside a thread list before detaching it.
+ clearListContent(list) {
+  if (!list) return;
+  for (const node of list.querySelectorAll('.md-diagram')) {
+   node.__view?.dispose?.();
+   node.__view = null;
+  }
+  for (const child of list.children) {
+   child.__fill = null;
+   child.__entry = null;
+  }
+  list.replaceChildren();
+ }
+
+ disposeList(conv) {
+  const list = conv?.list;
+  if (!list) return;
+  window.ThreadWindow?.drop?.(list);
+  this.clearListContent(list);
+  window.MessageDates?.unwatch?.(list);
+  if (this.workspace) {
+   for (const view of this.workspace.views) {
+    view.resize?.unobserve?.(list);
+    view.onUnload?.(list);
+   }
+  } else {
+   this.resize?.unobserve?.(list);
+   this.onUnload?.(list);
+  }
+  list.remove();
+  list.__conversation = null;
+ }
+
+ // Unloads one dormant conversation from memory and DOM; reopening reloads it cleanly from disk.
+ unload(conv) {
+  if (!this.canEvict(conv)) return false;
+  this.rememberScroll(conv);
+  conv.guess?.controller?.abort?.();
+  conv.guess = null;
+  Desk.forget(conv);
+  this.disposeList(conv);
+  conv.messages = [];
+  conv.tokens = 0;
+  conv.real = 0;
+  conv.pad = null;
+  conv.brief = null;
+  conv.helpers = null;
+  conv.ready = null;
+  conv.unsent = null;
+  conv.thumb = null;
+  conv.thumbing = '';
+  conv.list = null;
+  conv.evicted = true;
+  this.conversations.delete(conv.id);
+  return true;
+ }
+
+ // Keeps active chat(s) plus the `limit` most recently visited dormant chats warm in RAM; unloads older idle chats.
+ trim(limit = this.warmLimit) {
+  if (!Number.isFinite(limit) || limit < 0) return 0;
+  const host = this.workspace?.chat || this;
+  clearTimeout(host.trimTimer);
+  host.trimTimer = 0;
+  const idle = [];
+  for (const conv of this.conversations.values()) {
+   if (this.canEvict(conv)) idle.push(conv);
+  }
+  if (idle.length <= limit) return 0;
+  idle.sort((a, b) => (b.usedAt || 0) - (a.usedAt || 0));
+  let evicted = 0;
+  for (const conv of idle.slice(limit)) {
+   if (this.unload(conv)) evicted++;
+  }
+  return evicted;
+ }
+
+ scheduleTrim(delay = TRIM_DELAY) {
+  if (!Number.isFinite(this.warmLimit)) return;
+  const host = this.workspace?.chat || this;
+  // Rapid clicking across many chats trims immediately once the backlog exceeds a small buffer.
+  let idleCount = 0;
+  for (const conv of this.conversations.values()) if (this.canEvict(conv)) idleCount++;
+  if (idleCount <= this.warmLimit) {
+   clearTimeout(host.trimTimer);
+   host.trimTimer = 0;
+   return;
+  }
+  if (idleCount > this.warmLimit + 3) {
+   host.trim(this.warmLimit);
+   return;
+  }
+  clearTimeout(host.trimTimer);
+  host.trimTimer = setTimeout(() => {
+   host.trimTimer = 0;
+   host.trim(host.warmLimit);
+  }, delay);
  }
 
  // A conversation has one shared state and can be visible in one split pane at a time.
@@ -1298,6 +1734,7 @@ class Chat {
  }
 
  browserOf(conv = this.active) {
+  if (this.isPlainChat(conv)) return null;
   return conv?.turn?.browser || this.viewOf(conv)?.browser || this.browser || window.browserPanel;
  }
 
@@ -1320,7 +1757,7 @@ class Chat {
  }
 
  send(text, attachments = []) {
-  const conv = this.active, config = this.config(conv);
+  const conv = this.active, config = this.config(conv), saving = this.economyOf(conv), ghost = this.ghostOf(conv);
   if (conv.locked) return false;
   this.forget(conv, true);
   this.anchor = null;
@@ -1329,11 +1766,14 @@ class Chat {
    return false;
   }
   if (!conv.record) {
-   conv.record = this.library.create({ folder: conv.folder, text, attachments });
-   this.library.update(conv.id, { model: this.modelOf(conv), effort: config.effort, speed: config.speed, mode: this.modeOf(conv) });
+   const plain = this.workspaceMode === 'chat';
+   conv.record = this.library.create({ folder: plain ? null : conv.folder, text, attachments, kind: plain ? 'chat' : '' });
+   this.library.update(conv.id, { model: this.modelOf(conv), effort: config.effort, speed: config.speed, ...(plain ? {} : { mode: this.modeOf(conv), ghost }), economy: saving });
    this.conversations.set(conv.id, conv);
+   conv.usedAt = ++useSeq;
    if (this.library.notes) conv.pad = { items: [], next: 1 };
    this.draft = null;
+   this.scheduleTrim();
   } else {
    this.library.update(conv.id, { updated: Date.now(), ...(!conv.record.effort ? { effort: config.effort } : {}) });
   }
@@ -1360,6 +1800,7 @@ class Chat {
  abort(conv) {
   const turn = conv.turn;
   if (!turn) return;
+  this.stopJobs?.(conv);
   turn.controller.abort();
   turn.release?.('abort');
   if (turn.tool) AgentTools.cancel(turn.tool);
@@ -1417,6 +1858,24 @@ class Chat {
    this.followBottom();
   };
   this.jumpFrame = requestAnimationFrame(step);
+ }
+
+ onWidget(event) {
+  const card = event.target, message = card.closest?.('.message'), entry = message?.__entry;
+  const conv = card.closest?.('.thread-list')?.__conversation;
+  if (!entry || !conv || typeof entry.content !== 'string') return;
+  const { data, changed } = event.detail || {};
+  if (data?.id) Blocks.Alarms.own(data.id, conv.id);
+  if (!changed) return;
+  const n = Blocks.fenceOf(entry.content, [...message.querySelectorAll('og-block')].indexOf(card));
+  this.keepWidget(conv, entry, n, data);
+ }
+
+ // A widget's data written into its message (its fence n), and the chat saved.
+ keepWidget(conv, entry, n, data) {
+  if (n < 0 || !data) return;
+  Blocks.keep(entry, n, data);
+  if (conv?.record && conv.messages.includes(entry)) this.library.saveMessages(conv.id, conv.messages, conv.tokens);
  }
 
  onDiagramEdit(event) {
@@ -1510,11 +1969,14 @@ class Chat {
 
  // A chat is an agent's when the app can run tools, the chat has a folder to work in, and its model calls tools at all.
  agent(conv) {
+  if (this.isPlainChat(conv)) return false;
   return AgentTools.available && /^([a-zA-Z]:[\\/]|\\\\|\/)/.test(this.cwd(conv)) && this.config(conv).tools;
  }
 
  begin(conv, config) {
   const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  // An answer counts as the work of open steps only in the turn it was given.
+  conv.planAnswered = false;
   return conv.turn = { id, controller: new AbortController(), config, browser: this.browserOf(conv), part: null, parts: [], next: null, queue: [], pills: [], approvals: new Set(), tool: '', text: false, writing: false, retryBudget: { used: 0 }, reconnecting: false };
  }
 
@@ -1525,12 +1987,20 @@ class Chat {
   if (bubble) this.nodes.set(entry, bubble);
   this.openPart(conv, turn);
   this.onChange();
-  return this.drive(conv, turn, async () => { await this.compose(conv, entry, prompt); });
+  // The message counts once its attachments are read, before the first request: a long text or a file pasted in is
+  // what could carry the chat past its limit at once.
+  return this.drive(conv, turn, async () => {
+   const ruled = await this.rulePrompt(conv, turn, entry);
+   await this.compose(conv, entry, prompt);
+   if (ruled) entry.content = withNote(entry.content, ruled);
+   conv.tokens += estimate([entry]);
+  });
  }
 
  // The message as the model gets it, once every attachment is read; a video's place and frame are known only then.
  async compose(conv, entry, prompt) {
-  entry.content = await this.withSkills(conv, await userContent(prompt, this.agent(conv)), prompt.text);
+  const base = await userContent(prompt, this.agent(conv));
+  entry.content = this.isPlainChat(conv) ? base : await this.withSkills(conv, base, prompt.text);
   entry.attachments = prompt.attachments.map(slim);
  }
 
@@ -1575,7 +2045,8 @@ class Chat {
   }
   MessageFold.settle(bubble);
   turn.queue.push({ prompt, bubble });
-  QueuedRing.put(bubble, { edit: () => this.withdraw(conv, bubble, true), remove: () => this.withdraw(conv, bubble) });
+  // Under it: send it now, or take it back into the field, words, quotes and files, to send later or put another way.
+  QueuedRing.put(bubble, { now: () => this.sendNow(conv, bubble), remove: () => this.withdraw(conv, bubble, true) });
   this.dismissGhost(turn.part.view);
   // The ghost waits under the message now, and still says what the agent does: the message is read once that is done.
   if (turn.deed && !turn.writing) this.say(turn, turn.next, turn.deed);
@@ -1596,6 +2067,122 @@ class Chat {
   if (back) this.onRecall?.({ ...prompt, ...splitQuotes(prompt.text) });
   // Pictures of a message thrown away are let go once it no longer shows them.
   else gone.then(() => { for (const item of prompt.attachments) if (item.image && item.url) URL.revokeObjectURL(item.url); });
+ }
+
+ // Send now: the user will not wait for the agent's work to go on. An answer the model is writing, its words or a call
+ // of a tool, is let finish, so nothing it wrote is lost; one it has not begun to write (it only thinks yet) is stopped,
+ // as there is nothing of it to keep. Then the waiting messages are read, in the same turn: of the calls in that answer
+ // only the quick ones that change something are made (see cuttable), the others are not started. An action under way
+ // is cut as End cuts it, or a command goes on in the background (keepRunning). Nothing else of the work ends.
+ sendNow(conv, bubble) {
+  const turn = conv.turn;
+  if (!turn || turn.controller.signal.aborted || !turn.queue.some(item => item.bubble === bubble)) return;
+  turn.urgent = true;
+  if (turn.writing || turn.calling) return;
+  turn.step?.abort();
+  if (turn.tool && turn.toolName !== AgentTools.shell && cuttable(turn.toolName)) AgentTools.cancel(turn.tool);
+ }
+
+ // A command under way when a message is sent now goes on by itself, as in Claude Code: stopped halfway, an install or a
+ // build would be left broken. Its end is kept with the chat and told to the agent in a note at its next request, this
+ // turn's or a later one's (backgroundNotes). End stops it with the rest. Once it has ended, `finish` adds what the app
+ // saw it do (its files, its ports) and it counts for the plan as a command that ended in its turn does; `after` runs.
+ keepRunning(conv, { id, name = AgentTools.shell, args, running, finish = null, after }) {
+  const job = { id, command: String(args.command || '').trim(), output: '', done: false };
+  (conv.jobs ||= []).push(job);
+  const ended = running.then(output => String(output ?? ''), error => `Error: ${error.message}`).then(async output => {
+   if (job.stopped) return output;
+   try { output = finish ? await finish(output) : output; } catch {}
+   this.proveStep(conv, name, JSON.stringify(args), output);
+   return output;
+  });
+  ended.then(output => { job.output = output; }).finally(() => {
+   job.done = true;
+   after?.();
+   if (!this.wakeForJobs(conv)) this.onChange();
+  });
+  return TOOL_NOTES.background;
+ }
+
+ // While a command goes on in the background the chat is at work, as while helpers are: End is there to stop it.
+ jobsRunning(conv) {
+  return (conv?.jobs || []).some(job => !job.done);
+ }
+
+ // End stops the commands left running in the background too. Nobody is woken for them; the agent is told at its next
+ // request that they were stopped, so it does not count on them.
+ stopJobs(conv) {
+  const running = (conv?.jobs || []).filter(job => !job.done);
+  if (!running.length) return;
+  for (const job of running) {
+   job.stopped = job.done = true;
+   AgentTools.cancel(job.id);
+  }
+  this.onChange();
+ }
+
+ // A command left in the background that ends while the agent is not at work brings it back, as finished helpers do:
+ // it gets a turn with the note of how the command ended, as if it had waited for it. Not in a chat locked or gone.
+ wakeForJobs(conv) {
+  if (conv.turn || !(conv.jobs || []).some(job => job.done && !job.stopped) || !conv.record || conv.locked || !this.library.chat(conv.id) || !this.agent(conv)) return false;
+  const config = this.config(conv);
+  if (!config.ready) return false;
+  this.resume(conv, config);
+  return true;
+ }
+
+ // The commands left running in the background that have ended since: told once each, the command and how it ended.
+ // Taken by the agent's request alone (request), which keeps what it sent with the reply.
+ backgroundNotes(conv) {
+  const ended = (conv.jobs || []).filter(job => job.done);
+  if (!ended.length) return [];
+  conv.jobs = conv.jobs.filter(job => !job.done);
+  return ended.map(job => ({ role: 'user', content: job.stopped ? `${TOOL_NOTES.backgroundStopped}\n${job.command}` : `${TOOL_NOTES.backgroundDone}\n${job.command}\n\n${job.output}` }));
+ }
+
+ // What a step did, for the plan's proofs: that something was done and how the last check ended (agent-plan.js), and
+ // what the app itself sees of it, for the step to be closed on (plan-proof.js). Whether it counts as work done.
+ proveStep(conv, name, rawArgs, output) {
+  // A command gone on in the background has shown nothing yet: it is proved once it has ended (keepRunning).
+  if (output === TOOL_NOTES.background) return false;
+  const worked = !/^Error\b/.test(output) && !UNDONE.has(output);
+  const saw = AgentPlan.saw(conv, { name, shell: name === AgentTools.shell, args: rawArgs, output, worked });
+  if (this.planWatch(conv)) {
+   const cwd = this.cwd(conv);
+   PlanProof.note(conv, PlanProof.read(name, rawArgs, output, { place: shown => AgentTools.place(cwd, shown), worked, shell: AgentTools.shell, check: AgentPlan.PLAN.check }));
+  }
+  return saw;
+ }
+
+ // A message sent now waits to be read: the step under way was cut for it, or the answer it let finish is out.
+ forMessage(turn) {
+  return (!!turn.step?.signal.aborted && !turn.controller.signal.aborted) || !!(turn.urgent && turn.queue.length);
+ }
+
+ // The calls of an answer that are not started for a message sent now: those in the browser and on the internet, quick
+ // to give again. What the agent wrote that changes something is made all the same, so none of it is lost: a file
+ // written, a note, the plan; and a command, which goes on in the background at once (useTool, keepRunning).
+ heldForMessage(turn, name) {
+  return this.forMessage(turn) && cuttable(name) && name !== AgentTools.shell;
+ }
+
+ // What stops the agent's step: End, or a message sent now. The step's own signal is stopped by End too (newStep).
+ stepSignal(turn) {
+  return turn.step?.signal || turn.controller.signal;
+ }
+
+ // Each step of the turn can be cut short on its own, for a message sent now; End cuts it as it cuts the turn.
+ newStep(turn) {
+  const step = turn.step = new AbortController(), stop = () => step.abort();
+  if (turn.controller.signal.aborted) stop();
+  else turn.controller.signal.addEventListener('abort', stop, { once: true });
+  turn.unstep?.();
+  turn.unstep = () => turn.controller.signal.removeEventListener('abort', stop);
+ }
+
+ // The step was cut for a message sent now, and only that: the turn goes on.
+ wasCut(turn, error) {
+  return error?.name === 'AbortError' && !!turn.step?.signal.aborted && !turn.controller.signal.aborted;
  }
 
  async drive(conv, turn, prepare) {
@@ -1631,31 +2218,52 @@ class Chat {
   for (;;) {
    turn.controller.signal.throwIfAborted();
    await this.compactIfNeeded(conv, turn);
-   const response = await this.request(conv, turn);
+   // A message sent now while there was no step to cut (the chat was being summed up, a rule was at work) is read first.
+   if (turn.urgent && turn.queue.length) await this.takeQueue(conv, turn);
+   turn.urgent = false;
+   this.newStep(turn);
+   let response;
+   try {
+    response = await this.request(conv, turn);
+   } catch (error) {
+    if (!this.wasCut(turn, error)) throw error;
+    // The reply was cut where it stood for a message sent now: what it had written stays, and the message comes next.
+    const step = { role: 'user', content: turn.queue.length ? TOOL_NOTES.cutReply : TOOL_NOTES.withdrawn };
+    turn.part.entry.steps.push(step);
+    conv.tokens += estimate([step]);
+    turn.urgent = false;
+    if (turn.queue.length) await this.takeQueue(conv, turn);
+    this.save(conv);
+    continue;
+   }
    if (!response) continue; // A temporary stream failure opened the next part of this same turn.
    const { part, calls, finish } = response;
    const images = [];
    let told = false;
    for (const call of calls) {
-    const result = turn.controller.signal.aborted ? TOOL_NOTES.cancelled : await this.useTool(conv, turn, part.view, call);
-    const output = typeof result === 'string' ? result : result.text;
+    const result = turn.controller.signal.aborted ? TOOL_NOTES.cancelled
+     : this.heldForMessage(turn, call.function.name) ? TOOL_NOTES.notDone
+     : await this.useTool(conv, turn, part.view, call);
+    const output = await this.ruleAfter(conv, turn, turn.ruleSteps?.get(call.id), typeof result === 'string' ? result : result.text);
     part.entry.steps.push({ role: 'tool', tool_call_id: call.id, content: output });
     conv.tokens += Math.ceil(output.length / CONTEXT.chars);
-    // What the step did, for the plan's proofs: that something was done, and how the last check ended.
-    const name = call.function.name, worked = !/^Error\b/.test(output) && !UNDONE.has(output);
-    if (AgentPlan.saw(conv, { name, shell: name === AgentTools.shell, args: call.function.arguments, output, worked })) turn.work = (turn.work || 0) + 1;
-    // And what the app itself sees of it, for the step to be closed on (plan-proof.js).
-    if (this.planWatch(conv)) {
-     const cwd = this.cwd(conv);
-     PlanProof.note(conv, PlanProof.read(name, call.function.arguments, output, { place: shown => AgentTools.place(cwd, shown), worked, shell: AgentTools.shell, check: AgentPlan.PLAN.check }));
-    }
+    if (this.proveStep(conv, call.function.name, call.function.arguments, output)) turn.work = (turn.work || 0) + 1;
     if (result.images?.length) images.push(...result.images);
-    told ||= output === TOOL_NOTES.message || output === TOOL_NOTES.browserMessage;
+    told ||= FOR_MESSAGE.has(output);
    }
    if (images.length) {
     const step = imageStep(images);
     part.entry.steps.push(step);
     conv.tokens += estimate([step]);
+   }
+   if (calls.length) {
+    turn.stopKept = 0;
+    await this.ruleBatch(conv, turn, calls, part.entry.steps);
+   }
+   // A rule ended the turn (continue: false, or a stop of its own): it ends here, with a line that says which.
+   if (turn.ruleStop) {
+    this.save(conv);
+    return null;
    }
    // A step was put off for a message the user then took back: the agent is told there is nothing to read after all.
    if (told && !turn.queue.length) {
@@ -1674,6 +2282,21 @@ class Chat {
    turn.controller.signal.throwIfAborted();
    if (turn.queue.length) { await this.takeQueue(conv, turn); continue; }
    if (!calls.length) {
+    // A turn that ends with the agent's answer while plan steps are open: the answer is the work of the steps it gives
+    // (a summary, a choice), so they close on it and the answer is not asked for again.
+    const said = [...part.entry.steps].reverse().find(step => step.role === 'assistant')?.content;
+    // The user's rules may not let the agent finish yet (Stop): what they say goes back to it, and it goes on.
+    const kept = await this.ruleStopping(conv, turn, typeof said === 'string' ? said : '');
+    if (kept) {
+     const step = { role: 'user', content: kept };
+     part.entry.steps.push(step);
+     conv.tokens += estimate([step]);
+     this.save(conv);
+     this.showGhost(turn.next || part.view);
+     continue;
+    }
+    if (turn.ruleStop) return finish;
+    if (AgentPlan.open(this.planOf(conv)).length && AgentPlan.answer(typeof said === 'string' ? said : '')) conv.planAnswered = true;
     const back = this.planBack(conv, turn, finish) || this.proofAudit(conv, turn, finish);
     if (!back) return finish;
     const step = { role: 'user', content: back };
@@ -1696,14 +2319,20 @@ class Chat {
  // notes, see `notes`. (AGENTS.md is read anew every time and seldom changes; when it does, the agent has it at once.)
  async system(conv) {
   await Promise.all([UserContext.ready, Memory.ready]);
-  const own = UserContext.prompt(), check = VISUAL_NUDGE.has(this.config(conv).provider) ? VISUAL_CHECK : '';
+  const own = UserContext.prompt(), check = VISUAL_CHECK;
   const remotePrompt = conv.record?.whatsapp ? WHATSAPP.prompt : conv.record?.mobile ? MOBILE.prompt : conv.record?.telegram ? TELEGRAM.prompt : '';
+  if (this.isPlainChat(conv)) {
+   const names = new Set(this.chatTools(conv).map(tool => tool.function.name));
+   const prompt = `${AgentPrompt.chat({ search: names.has('web_search'), notepad: names.has('notepad'), routines: names.has('routine'), calendar: names.has('calendar'), memory: names.has('memory') })}\n\n# Formatting\n${FORMAT_GUIDE}`;
+   return [prompt, [own, check, remotePrompt].filter(Boolean).join('\n\n')].filter(Boolean);
+  }
   if (!this.agent(conv)) return [FORMAT_GUIDE, [own, check, remotePrompt].filter(Boolean).join('\n\n')].filter(Boolean);
   const env = await AgentTools.environment();
   const home = this.library.isHome(conv.record), place = AgentPrompt.environment({ folder: this.cwd(conv), own: home, env });
   // A chat's own folder is no project: nobody keeps instructions there.
   const guide = home ? null : await AgentTools.guide(this.cwd(conv));
-  return [`${AgentPrompt.build({ env })}\n\n# Formatting\n${FORMAT_GUIDE}`, [place, guide?.text && AgentPrompt.guide(guide), own, check, remotePrompt].filter(Boolean).join('\n\n')];
+  const prompt = `${AgentPrompt.build({ env })}\n\n# Formatting\n${FORMAT_GUIDE}`, most = this.recordLimit(this instanceof SideChat ? this.origin : conv);
+  return [most === RECORD.chars ? prompt : prompt.replace(RECORD.rule(RECORD.chars), RECORD.rule(most)), [place, guide?.text && AgentPrompt.guide(guide), own, check, remotePrompt].filter(Boolean).join('\n\n')];
  }
 
  // What the model has to be told before this request: the notes whose latest word in the chat no longer holds. A note goes
@@ -1711,6 +2340,27 @@ class Chat {
  // word, and that is what lets a provider reuse its cache. Told in the system prompt, or in a message taken back after
  // the request, every change would make the provider read the whole chat anew.
  notes(conv, messages) {
+  if (this.isPlainChat(conv)) {
+   const told = head => messages.findLast(message => message.role === 'user' && typeof message.content === 'string' && message.content.startsWith(head))?.content || '';
+   const out = [], state = `${TOOL_NOTES.state}\n${AgentPrompt.chatState()}`;
+   if (state !== told(TOOL_NOTES.state)) out.push({ role: 'user', content: state });
+   if (conv.pad) {
+    const lines = this.padLines(conv), had = told(TOOL_NOTES.pad), pad = lines || had ? `${TOOL_NOTES.pad}\n${lines ? `${lines}\n${TOOL_NOTES.ids}` : TOOL_NOTES.padEmpty}` : '';
+    if (pad && pad !== had) out.push({ role: 'user', content: pad });
+   }
+   if (this.routinable(conv)) {
+    const lines = Routines.lines(conv.id), had = told(TOOL_NOTES.routines), note = lines || had ? `${TOOL_NOTES.routines}\n${lines ? `${lines}\n${TOOL_NOTES.ids}` : TOOL_NOTES.routinesNone}` : '';
+    if (note && note !== had) out.push({ role: 'user', content: note });
+   }
+   if (window.CalendarAgent && AgentTools.schemas.some(tool => tool.function.name === 'calendar')) {
+    const note = CalendarAgent.note(told(CalendarAgent.HEAD));
+    if (note) out.push({ role: 'user', content: note });
+   }
+   const kept = Memory.on ? Memory.lines() : '', known = told(TOOL_NOTES.memory);
+   const memory = kept || known ? `${TOOL_NOTES.memory}\n${kept || (Memory.on ? TOOL_NOTES.memoryEmpty : TOOL_NOTES.memoryOff)}` : '';
+   if (memory && memory !== known) out.push({ role: 'user', content: memory });
+   return out;
+  }
   if (!this.agent(conv)) return [];
   const told = head => messages.findLast(message => message.role === 'user' && typeof message.content === 'string' && message.content.startsWith(head))?.content || '';
   const out = [], state = `${TOOL_NOTES.state}\n${AgentPrompt.state({ mode: this.modeOf(conv) })}`;
@@ -1728,6 +2378,12 @@ class Chat {
   if (this.routinable(conv)) {
    const lines = Routines.lines(conv.id), had = told(TOOL_NOTES.routines), note = lines || had ? `${TOOL_NOTES.routines}\n${lines ? `${lines}\n${TOOL_NOTES.ids}` : TOOL_NOTES.routinesNone}` : '';
    if (note && note !== had) out.push({ role: 'user', content: note });
+  }
+  // The user's calendar (calendar-agent.js), the same way: one with nothing in the coming week gets no note, unless an
+  // earlier note told of something.
+  if (window.CalendarAgent && AgentTools.schemas.some(tool => tool.function.name === 'calendar')) {
+   const note = CalendarAgent.note(told(CalendarAgent.HEAD));
+   if (note) out.push({ role: 'user', content: note });
   }
   // What is remembered of the user from all chats, the same way; switched off, a chat that was told of it is told so.
   const kept = Memory.on ? Memory.lines() : '', known = told(TOOL_NOTES.memory);
@@ -1793,8 +2449,8 @@ class Chat {
 
  // Servers other agents started that still listen, anywhere on this computer: a port is the whole computer's.
  serverLines(conv) {
-  return [...Desk.servers].filter(([, server]) => server.conv !== conv).map(([port, server]) => {
-   const task = server.chat.taskOf(server.conv);
+  return [...Desk.servers].filter(([, server]) => server.conv !== conv && (!conv?.id || server.conv?.id !== conv.id)).map(([port, server]) => {
+   const task = server.task ?? (server.conv?.messages ? server.chat.taskOf(server.conv) : '');
    return `- Port ${port}: ${this.peerName(conv, server)}${task ? `, for its task “${task}”` : ''}.`;
   }).join('\n');
  }
@@ -1813,10 +2469,17 @@ class Chat {
   if (!entry) return flat(messages);
   const out = [{ role: 'system', content: `${COMPACT.head}\n\n${entry.summary}` }];
   if (entry.skills) out.push({ role: 'user', content: `${COMPACT.skills}\n\n${entry.skills}` });
-  const kept = entry.turns ? keptTurns(messages.slice(0, start).slice(-entry.turns), entry.room) : [];
+  // A summary made in economy while the agent worked keeps the task's latest steps (`tail`): they are the entry just
+  // before it, and the turns kept as text end before that entry.
+  // Those steps go without their signed thinking: a thinking block is bound to everything before it, and before them
+  // now stands the summary, so the API turns them down (Claude Haiku 5.5: "bound to a different conversation"). Their
+  // text and commands stay; steps made after the summary keep their thinking.
+  const tail = entry.tail ? flat([messages[start - 1]], entry.model).slice(-entry.tail).map(unsigned) : [];
+  const kept = entry.turns ? keptTurns(messages.slice(0, tail.length ? start - 1 : start).slice(-entry.turns), entry.room) : [];
   if (kept.length) out.push({ role: 'user', content: COMPACT.kept }, ...kept);
   // A summary made by an earlier version kept its last steps with their commands.
-  else if (entry.keep) out.push({ role: 'user', content: COMPACT.keptSteps }, ...flat(messages.slice(0, start), entry.model).slice(-entry.keep));
+  else if (entry.keep) out.push({ role: 'user', content: COMPACT.keptSteps }, ...flat(messages.slice(0, start), entry.model).slice(-entry.keep).map(unsigned));
+  if (tail.length) out.push({ role: 'user', content: COMPACT.tail }, ...tail);
   if (entry.resume) out.push({ role: 'user', content: COMPACT.resume });
   return [...out, ...flat(messages.slice(start + 1))];
  }
@@ -1824,11 +2487,16 @@ class Chat {
  async request(conv, turn) {
   const part = turn.part, view = part.view, base = part.entry.content;
   if (this.agent(conv)) await Skills.refresh(this.cwd(conv)).catch(() => {});
-  const messages = [...(await this.system(conv)).map(content => ({ role: 'system', content })), ...withPictures(this.history(conv), UserContext.pictures())];
+  const system = (await this.system(conv)).map(content => ({ role: 'system', content }));
+  const messages = [...system, ...withPictures(this.history(conv), UserContext.pictures())];
+  conv.base = this.countBase(conv, system);
   if (this.agent(conv)) await Desk.refresh().catch(() => {});
-  const notes = this.notes(conv, messages), at = this.seam(conv, messages);
+  // How commands left in the background ended is told here, in the request itself, and only once: the size of the chat
+  // is counted with notes() too, and must not take them.
+  const notes = [...this.notes(conv, messages), ...this.backgroundNotes(conv)], at = this.seam(conv, messages);
   if (messages[at]) messages[at] = { ...messages[at], cache: true };
   messages.push(...notes);
+  const counted = estimate(messages);
   // What was sent stays in the chat with the reply to it, the notes included, and the next request is told where this one ended.
   const keep = step => {
    part.entry.steps.push(...notes, ...(step ? [step] : []));
@@ -1838,8 +2506,8 @@ class Chat {
   try {
    result = await Providers.stream(turn.config, {
     messages,
-    tools: this.agent(conv) ? this.toolSchemas() : null,
-    signal: turn.controller.signal,
+    tools: this.activeTools(conv),
+    signal: this.stepSignal(turn),
     session: this.session(conv),
     retryBudget: turn.retryBudget ||= { used: 0 },
     // The models that may answer instead, in order, and the word taken when the answer moves to one of them. Both are
@@ -1859,6 +2527,8 @@ class Chat {
      if (turn.next && !turn.queue.length) this.dismissGhost(turn.next);
      view.stream.push(part.entry.content);
     },
+    // A call being written counts as writing: a message sent now waits for it (sendNow).
+    onCalling: () => { turn.calling = true; },
     onRetry: () => this.showRetry(view),
    });
   } catch (error) {
@@ -1873,10 +2543,11 @@ class Chat {
    }
    conv.tokens = estimate(messages) + estimate(content ? [{ role: 'assistant', content }] : []);
    turn.writing = false;
-   if (await this.reconnect(conv, turn, error)) return null;
+   if (!this.wasCut(turn, error) && await this.reconnect(conv, turn, error)) return null;
    throw error;
   } finally {
    turn.writing = false;
+   turn.calling = false;
    // Its thinking is over: a thought still waiting its turn is not shown any more.
    clearTimeout(turn.thoughtTimer);
    turn.thoughtTimer = 0;
@@ -1897,6 +2568,9 @@ class Chat {
   spend(part.entry, result.usage);
   const usage = result.usage;
   conv.tokens = usage ? usage.total_tokens || usage.prompt_tokens + usage.completion_tokens : estimate(messages) + estimate([part.entry.steps.at(-1)]);
+  conv.real = usage ? conv.tokens : 0;
+  // How the provider's count of this request compares with the app's own: the app's next counts are corrected by it.
+  if (usage?.prompt_tokens > 0 && counted > 0) conv.ratio = Math.min(3, Math.max(0.8, usage.prompt_tokens / counted));
   const calls = part.entry.steps.at(-1).tool_calls || [];
   if (calls.length) {
    view.stream.checkpoint?.();
@@ -1932,6 +2606,232 @@ class Chat {
   }
  }
 
+ // --- The user's rules (rules.js) ----------------------------------------------------------------------------------
+
+ // What a moment of this chat's work goes with to the rules: its folder, mode and effort; a question to its model, for
+ // a rule that asks one; a notification; the journal. `agent`: a helper, for its own steps.
+ ruleContext(conv, turn, agent = null) {
+  const config = turn?.config || this.config(conv);
+  return {
+   cwd: this.cwd(conv), chat: conv.id, mode: this.modeOf(conv), effort: config.effort || '', agent, lang: I18n.lang,
+   ask: messages => Providers.complete(config, { messages, maxTokens: RULE_ANSWER, signal: turn?.controller?.signal, waited: true }),
+   notify: (rule, text) => { window.Notify?.replied(`rule:${conv.id}:${rule.id}`, rule.name, text); },
+   log: line => { window.openghost?.rules?.log(line).catch(() => {}); },
+  };
+ }
+
+ // A moment of the work, for the rules that wait for it. null when none does: a chat with no rules does nothing more.
+ async rules(conv, turn, event, facts, agent = null) {
+  if (!window.Rules || !conv || this.isPlainChat(conv)) return null;
+  try {
+   if (!(await Rules.watched(event, this.cwd(conv)))) return null;
+   const got = await Rules.fire(event, facts, this.ruleContext(conv, turn, agent));
+   if (got) this.ruleLine(conv, turn, event, got, agent);
+   return got;
+  } catch {
+   return null;
+  }
+ }
+
+ // What a rule did, in a quiet line under the reply: so the user sees the app, not the model, held the work. Not where
+ // it shows already (the card a rule asks with, a message a rule held back, a turn a rule ended), nor a rule that only
+ // notified or wrote the journal. The same line is not said twice in a turn.
+ ruleLine(conv, turn, event, got, agent = null) {
+  const view = (conv.helperOf ? conv.helperOf.turn : conv.turn || turn)?.part?.view;
+  if (!view?.el?.isConnected) return;
+  const first = text => String(text || '').split('\n').map(line => line.trim()).find(Boolean)?.slice(0, 140) || '';
+  const lines = [];
+  for (const item of got.acted) {
+   const name = item.name || '';
+   if (item.decision === 'deny' && (event === 'PreToolUse' || event === 'PermissionRequest')) lines.push(I18n.t('rule.line.blocked', { name }));
+   else if (item.decision === 'allow' && event === 'PermissionRequest') lines.push(I18n.t('rule.line.answered', { name }));
+   else if (item.decision === 'allow' && event === 'PreToolUse') lines.push(I18n.t('rule.line.allowed', { name }));
+   else if (item.block && (event === 'Stop' || event === 'SubagentStop')) {
+    const check = String(got.blockReason || '').match(/^The check `([^`]*)`/);
+    lines.push(I18n.t('rule.line.kept', { name, why: check ? I18n.t('rule.line.check', { command: check[1].slice(0, 60) }) : first(got.blockReason) }));
+   }
+   else if (item.block && (event === 'TaskCreated' || event === 'TaskCompleted')) lines.push(I18n.t('rule.line.plan', { name }));
+   else if (item.block && event === 'PreCompact') lines.push(I18n.t('rule.line.compact', { name }));
+  }
+  if (got.input && (event === 'PreToolUse' || event === 'PermissionRequest')) lines.push(I18n.t('rule.line.changed', { name: got.acted[0]?.name || '' }));
+  if (got.context.length && ['PostToolUse', 'PostToolUseFailure', 'PostToolBatch', 'PreToolUse'].includes(event)) lines.push(I18n.t('rule.line.told', { name: got.acted.find(item => !item.decision && !item.block)?.name || got.acted[0]?.name || '' }));
+  const said = (turn && (turn.ruleSaid ||= new Set())) || new Set();
+  for (const text of lines) {
+   const key = `${agent?.id || ''}|${text}`;
+   if (said.has(key)) continue;
+   said.add(key);
+   view.el.append(this.ruleNote(agent ? I18n.t('rule.line.helper', { helper: agent.name || '', text }) : text));
+  }
+ }
+
+ ruleNote(text, action = null) {
+  const note = document.createElement('div');
+  note.className = 'message-rule';
+  note.innerHTML = '<svg viewBox="26.6 30 60 60" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="43" cy="60" r="7"/><path d="M50 60h28"/><path d="M69 51l9 9-9 9"/></svg>';
+  const words = document.createElement('span');
+  words.className = 'message-rule-text';
+  words.textContent = text;
+  note.append(words);
+  if (action) note.append(action);
+  return note;
+ }
+
+ // A step as the rules see it: the tool both ways, what it is about, and in the browser what it acts on.
+ stepFacts(name, args, { cwd, apart, panel, id = '' } = {}) {
+  const target = AgentTools.browserTarget?.(name, args, apart, panel) || {};
+  const facts = Rules.stepFacts(name, args, { cwd, place: shown => AgentTools.place(cwd, shown) || shown, element: target.element, risky: target.risky });
+  if (id) facts.tool_use_id = id;
+  return facts;
+ }
+
+ // Before a step (PreToolUse). → null when no rule acted; { deny } (the step does not run: what the agent is told);
+ // else { args (maybe changed), asks (true: ask the user whatever the mode, false: don't ask, null: as the mode says),
+ // rule (the rule that asks), notes (for the agent, with the step's result) }.
+ async ruleBefore(conv, turn, { name, args, cwd, apart, panel, id, agent = null }) {
+  if (!window.Rules || RULE_FREE.has(name)) return null;
+  const got = await this.rules(conv, turn, 'PreToolUse', this.stepFacts(name, args, { cwd, apart, panel, id }), agent);
+  if (!got) return null;
+  const names = got.acted.map(item => item.name);
+  if (got.stop) turn.ruleStop ||= RULE_NOTES.stopped(names, got.stopReason);
+  if (got.decision === 'deny') return { deny: RULE_NOTES.denied(got.acted.filter(item => item.decision === 'deny').map(item => item.name), got.reason) };
+  return {
+   args: got.input ? Rules.fromClaude(name, got.input, args) : null,
+   asks: got.decision === 'ask' ? true : got.decision === 'allow' ? false : null,
+   rule: got.decision === 'ask' ? got.acted.find(item => item.decision === 'ask')?.name || '' : '',
+   notes: got.context.length ? RULE_NOTES.context(names, got.context) : '',
+  };
+ }
+
+ // The user is about to be asked about a step (PermissionRequest): a rule may answer for them. → null, { allow, args }
+ // or { deny }.
+ async rulePermission(conv, turn, { name, args, cwd, apart, panel, agent = null }) {
+  if (!window.Rules || RULE_FREE.has(name)) return null;
+  const got = await this.rules(conv, turn, 'PermissionRequest', this.stepFacts(name, args, { cwd, apart, panel }), agent);
+  if (!got) return null;
+  const names = got.acted.map(item => item.name);
+  if (got.stop) turn.ruleStop ||= RULE_NOTES.stopped(names, got.stopReason);
+  if (got.decision === 'deny') return { deny: RULE_NOTES.denied(names, got.reason) };
+  if (got.decision === 'allow') return { allow: true, args: got.input ? Rules.fromClaude(name, got.input, args) : null };
+  return null;
+ }
+
+ // After a step (PostToolUse, or PostToolUseFailure for one that failed: an error, a command's exit code other than 0).
+ // → what the agent gets as the step's result: as it was, replaced by a rule, or with a rule's note after it.
+ async ruleAfter(conv, turn, step, output, agent = null) {
+  if (!step || !window.Rules || typeof output !== 'string') return output;
+  const notes = step.notes ? `\n\n${step.notes}` : '';
+  if (output === TOOL_NOTES.cancelled || UNDONE.has(output)) return output + notes;
+  const failed = /^Error\b/.test(output) || /^Exit code (?!0\b)/.test(output);
+  const facts = this.stepFacts(step.name, step.args, step);
+  const shell = /^(Bash|PowerShell)$/.test(facts.tool_name);
+  facts.extra = failed
+   ? { error: output.slice(0, 4000) }
+   : { tool_response: shell ? { stdout: output.replace(/^Exit code 0[^\n]*\n?/, ''), stderr: '', interrupted: false, isImage: false } : facts.path ? { filePath: facts.path, output: output.slice(0, 4000) } : { output: output.slice(0, 4000) } };
+  const got = await this.rules(conv, turn, failed ? 'PostToolUseFailure' : 'PostToolUse', facts, agent);
+  if (!got) return output + notes;
+  const names = got.acted.map(item => item.name);
+  let text = output;
+  if (got.output !== null && got.output !== undefined) text = typeof got.output === 'string' ? got.output : typeof got.output.stdout === 'string' ? `${shell ? 'Exit code 0\n' : ''}${got.output.stdout}` : JSON.stringify(got.output);
+  if (got.context.length) text += `\n\n${RULE_NOTES.context(names, got.context)}`;
+  if (got.stop) turn.ruleStop ||= RULE_NOTES.stopped(names, got.stopReason);
+  return text + notes;
+ }
+
+ // After all the steps of one answer (PostToolBatch): a rule may stop the turn there, or tell the agent something.
+ async ruleBatch(conv, turn, calls, steps) {
+  if (!window.Rules) return;
+  const results = new Map(steps.filter(step => step.role === 'tool').map(step => [step.tool_call_id, step.content]));
+  const list = calls.map(call => {
+   let args = {};
+   try { args = turn.ruleSteps?.get(call.id)?.args || JSON.parse(call.function.arguments || '{}') || {}; } catch {}
+   const claude = Rules.asClaude(call.function.name, args, shown => AgentTools.place(this.cwd(conv), shown) || shown);
+   return { ...claude, tool_use_id: call.id, tool_response: String(results.get(call.id) ?? '').slice(0, 4000) };
+  });
+  const got = await this.rules(conv, turn, 'PostToolBatch', { extra: { tool_calls: list } });
+  if (!got) return;
+  const names = got.acted.map(item => item.name);
+  if (got.stop) turn.ruleStop ||= RULE_NOTES.stopped(names, got.stopReason);
+  if (got.context.length && steps.length) {
+   const last = steps.findLast(step => step.role === 'tool');
+   if (last) last.content = `${last.content}\n\n${RULE_NOTES.context(names, got.context)}`;
+  }
+ }
+
+ // The agent wants to finish (Stop). → a note that sends it back to work, or '' to let it finish. One sent back more than
+ // Rules.STOP_CAP times in a row is let go, as Claude Code does; a step of work in between starts the count anew.
+ async ruleStopping(conv, turn, said, agent = null) {
+  if (!window.Rules || turn.quiet || turn.controller.signal.aborted) return '';
+  const got = await this.rules(conv, turn, agent ? 'SubagentStop' : 'Stop', { extra: { stop_hook_active: (turn.stopKept || 0) > 0, last_assistant_message: String(said || '').slice(0, 20000) } }, agent);
+  if (!got) return '';
+  const names = got.acted.map(item => item.name);
+  if (got.stop) { turn.ruleStop ||= RULE_NOTES.stopped(names, got.stopReason); return ''; }
+  if (!got.block || (turn.stopKept || 0) >= Rules.STOP_CAP) return '';
+  turn.stopKept = (turn.stopKept || 0) + 1;
+  return RULE_NOTES.keep(got.acted.filter(item => item.block).map(item => item.name), got.blockReason || got.context.join('\n\n'));
+ }
+
+ // The user's message, before the model reads it (UserPromptSubmit), and at the first message of a chat its start
+ // (SessionStart). → a note to go with the message, or ''; a rule that blocks the message ends the turn with its reason.
+ async rulePrompt(conv, turn, entry) {
+  if (!window.Rules) return '';
+  const notes = [];
+  const held = await Rules.untrusted(this.cwd(conv)).catch(() => null);
+  if (held && !conv.rulesHeldTold) {
+   conv.rulesHeldTold = true;
+   const review = document.createElement('button');
+   review.type = 'button';
+   review.className = 'message-rule-action';
+   review.textContent = I18n.t('rule.line.review');
+   review.addEventListener('click', () => { this.settings.open(); this.settings.page('rules'); window.dispatchEvent(new CustomEvent('rules-project', { detail: this.cwd(conv) })); });
+   turn.part?.view?.el?.before(this.ruleNote(I18n.t('rule.line.untrusted', { count: held.rules.length }), review));
+  }
+  if (conv.messages.filter(item => item.role === 'user').length === 1) {
+   const started = await this.rules(conv, turn, 'SessionStart', { extra: { source: conv.record?.forkOf ? 'fork' : 'startup', model: turn.config.id || '' }, source: conv.record?.forkOf ? 'fork' : 'startup' });
+   if (started?.context.length) notes.push(RULE_NOTES.started(started.acted.map(item => item.name), started.context));
+  }
+  // What a rule said when the model changed goes with this message.
+  if (conv.ruleNotes?.length) notes.push(...conv.ruleNotes.splice(0));
+  const got = await this.rules(conv, turn, 'UserPromptSubmit', { extra: { prompt: entry.text || '' }, prompt: entry.text || '' });
+  if (got?.block || (got?.stop && !got.context.length)) {
+   const names = got.acted.map(item => item.name);
+   drop(conv.messages, entry);
+   const error = new Error(RULE_NOTES.blocked(names, got.blockReason || got.stopReason));
+   error.rule = true;
+   throw error;
+  }
+  if (got?.context.length) notes.push(RULE_NOTES.started(got.acted.map(item => item.name), got.context));
+  return notes.join('\n\n');
+ }
+
+ // Steps of the agent's plan made or closed, for the rules (TaskCreated, TaskCompleted). → what the agent is told when a
+ // rule refuses them, or ''.
+ async rulePlan(conv, turn, args, plan) {
+  if (!window.Rules || !['start', 'add', 'done'].includes(args.action)) return '';
+  const event = args.action === 'done' ? 'TaskCompleted' : 'TaskCreated';
+  const subjects = args.action === 'done' ? [plan.steps[Number(args.step) - 1]?.text || ''] : (Array.isArray(args.steps) ? args.steps : []).map(String);
+  for (const [k, subject] of subjects.entries()) {
+   const id = args.action === 'done' ? String(args.step) : `${(plan.steps.findIndex(step => step.text === subject) + 1) || k + 1}`;
+   const got = await this.rules(conv, turn, event, { extra: { task_id: id, task_subject: subject, task_description: args.action === 'done' ? String(args.proof || '') : '' }, task_subject: subject });
+   if (got?.block) return `Error: the user's rule ${got.acted.filter(item => item.block).map(item => `“${item.name}”`).join(', ')} does not let this plan step ${event === 'TaskCreated' ? 'be added' : 'close'} yet: ${got.blockReason || 'no reason given'}`;
+  }
+  return '';
+ }
+
+ // The chat moved to another model (PostModelSwitch): what a rule says then goes to the model with the next message.
+ ruleModel(conv, from, to) {
+  if (!window.Rules || !conv || from === to) return;
+  const name = id => String(id || '').replace(/^[a-z]+:/, '');
+  this.rules(conv, null, 'PostModelSwitch', { to_model: name(to), extra: { from_model: name(from), to_model: name(to), requested_model: name(to), source: 'picker' } }).then(got => {
+   if (got?.context.length) (conv.ruleNotes ||= []).push(RULE_NOTES.started(got.acted.map(item => item.name), got.context));
+  }).catch(() => {});
+ }
+
+ // The app tells the user something they are waited for or should know (Notification): for rules that act on it.
+ ruleNotice(conv, turn, type, message) {
+  if (!window.Rules) return;
+  this.rules(conv, turn, 'Notification', { extra: { message: String(message || ''), notification_type: type, title: 'OpenGhost' }, notification_type: type, message: String(message || '') }).catch(() => {});
+ }
+
  async useTool(conv, turn, view, call) {
   const name = call.function.name, cwd = this.cwd(conv);
   let args;
@@ -1940,10 +2840,26 @@ class Chat {
   } catch {
    return `Error: the arguments are not valid JSON: ${call.function.arguments.slice(0, 300)}. Call the tool again with valid JSON.`;
   }
+  if (this.isPlainChat(conv)) {
+   if (name === 'notepad') return this.useNotepad(conv, turn, args);
+   if (name === 'routine') return this.useRoutine(conv, turn, args);
+   if (name === 'calendar') return this.useCalendar(conv, turn, view, args);
+   if (name === 'memory') return this.useMemory(conv, turn, args);
+   if (name !== 'web_search' && name !== 'fetch_url') return 'Error: that tool is not available in Chat mode.';
+   if (turn.controller.signal.aborted) return TOOL_NOTES.cancelled;
+   this.say(turn, view, AgentLine.deed(name, args, cwd, null));
+   const id = turn.tool = `${conv.id}-${++this.tools}`;
+   turn.toolName = name;
+   const stopped = new Promise(resolve => turn.controller.signal.addEventListener('abort', () => resolve(TOOL_NOTES.cancelled), { once: true }));
+   try { return await Promise.race([AgentTools.run(name, args, { id, cwd }), stopped]); }
+   catch (error) { return `Error: ${error.message}`; }
+   finally { turn.tool = ''; turn.toolName = ''; }
+  }
   // The notepad is the app's own: nothing on the computer changes, so it never waits for approval. Nor do routines:
   // what a routine does when it runs asks for approval then, step by step, as any task does.
   if (name === 'notepad') return this.useNotepad(conv, turn, args);
   if (name === 'routine') return this.useRoutine(conv, turn, args);
+  if (name === 'calendar') return this.useCalendar(conv, turn, view, args);
   if (name === 'ask_user') return turn.remote ? remoteWords(turn).asked : this.useAsk(conv, turn, view, args);
   if (name === 'memory') return this.useMemory(conv, turn, args);
   if (name === 'record') return this.useRecord(conv, turn, args);
@@ -1965,17 +2881,32 @@ class Chat {
   let apart = this.seat(conv), allowed = false;
   const browserPanel = this.browserOf(conv);
   const mode = turn.mode || this.modeOf(conv);
+  // The user's rules see the step first: they may block it, ask about it whatever the mode, let it go without asking,
+  // or change it (rules.js).
+  const ruled = await this.ruleBefore(conv, turn, { name, args, cwd, apart, panel: browserPanel, id: call.id });
+  if (ruled?.deny) return ruled.deny;
+  if (ruled?.args) args = ruled.args;
+  // Kept by the turn, not on the call: the call is saved with the chat, and this holds the browser and the chat.
+  const stepOf = { name, args, cwd, apart, panel: browserPanel, id: call.id, notes: ruled?.notes || '' };
+  (turn.ruleSteps ||= new Map()).set(call.id, stepOf);
   let asks = AgentTools.needsApproval(name, args, { mode, cwd, attached: this.attachedFiles(conv), apart, panel: browserPanel });
-  if (asks && mode === 'ask') {
+  if (asks && mode === 'ask' && ruled?.asks !== true) {
    const rule = AgentTools.approvalRule?.(name, args, { cwd, apart, panel: browserPanel });
    // Missing, locked or unreadable storage never grants access. Read on every step so a reset applies at once.
    if (rule && this.library.permissions) asks = !(await this.library.permissions(conv.id).catch(() => [])).includes(rule.key);
   }
+  if (ruled?.asks === true) asks = true;
+  else if (ruled?.asks === false) asks = false;
   if (asks) {
    if (turn.remote) return remoteWords(turn).denied;
    if (turn.queue.length) return TOOL_NOTES.message;
-   const answer = await this.approve(conv, turn, view, { name, args, cwd, apart, panel: browserPanel });
-   if (answer !== 'allow') return answer === 'deny' ? TOOL_NOTES.declined : answer;
+   const permitted = await this.rulePermission(conv, turn, { name, args, cwd, apart, panel: browserPanel });
+   if (permitted?.deny) return permitted.deny;
+   if (permitted?.args) { args = permitted.args; stepOf.args = args; }
+   if (!permitted?.allow) {
+    const answer = await this.approve(conv, turn, view, { name, args, cwd, apart, panel: browserPanel, rule: ruled?.rule || '' });
+    if (answer !== 'allow') return answer === 'deny' ? TOOL_NOTES.declined : answer;
+   }
    allowed = true;
   }
   if (turn.controller.signal.aborted) return TOOL_NOTES.cancelled;
@@ -2019,27 +2950,40 @@ class Chat {
    }
   }
   const id = turn.tool = `${conv.id}-${++this.tools}`;
+  turn.toolName = name;
   // A stopped step ends at once. The tool is told to stop as well, but a page still loading or a wait in the browser
   // would otherwise hold the agent for up to a minute.
-  const stopped = new Promise(resolve => turn.controller.signal.addEventListener('abort', () => resolve(TOOL_NOTES.cancelled), { once: true }));
+  // A message sent now cuts it short the same way.
+  const stopped = new Promise(resolve => {
+   turn.controller.signal.addEventListener('abort', () => resolve(TOOL_NOTES.cancelled), { once: true });
+   // A command started while a message sent now waits goes to the background at once.
+   if (cuttable(name)) {
+    const cut = () => resolve(turn.controller.signal.aborted ? TOOL_NOTES.cancelled : TOOL_NOTES.cut);
+    if (this.forMessage(turn)) cut();
+    else turn.step?.signal.addEventListener('abort', cut, { once: true });
+   }
+  });
   try {
    if (shared) return await this.runShared(conv, turn, view, { name, args, id, cwd, apart, shared, stopped });
    if (!handed) {
-    const done = await Promise.race([AgentTools.run(name, args, { id, cwd, apart, ticket, panel }), stopped]);
+    const running = AgentTools.run(name, args, { id, cwd, apart, ticket, panel });
+    const done = await Promise.race([running, stopped]);
+    if (done === TOOL_NOTES.cut && name === AgentTools.shell) return this.keepRunning(conv, { id, args, running });
     // A change made to a file is shown a moment under the ghost's line, then folds away (agent-line.js).
     if (name === 'edit_file' && typeof done === 'string' && done.startsWith('Edited ')) this.glanceEdit(turn.next || view, args);
     // Take control in the middle of the step: the step was cut, and the agent waits for the browser as above.
-    if (!panel?.took(id) || done === TOOL_NOTES.cancelled) return done;
+    if (!panel?.took(id) || done === TOOL_NOTES.cancelled || done === TOOL_NOTES.cut) return done;
     const note = await yielded();
     if (note) return note;
     handed = TOOL_NOTES.cutShort;
    }
    const now = await Promise.race([AgentTools.run('browser_snapshot', {}, { id, cwd, apart, panel }), stopped]);
-   return now === TOOL_NOTES.cancelled ? now : `${handed}\n\n${now}`;
+   return now === TOOL_NOTES.cancelled || now === TOOL_NOTES.cut ? now : `${handed}\n\n${now}`;
   } catch (error) {
    return `Error: ${error.message}`;
   } finally {
    turn.tool = '';
+   turn.toolName = '';
   }
  }
 
@@ -2128,6 +3072,7 @@ class Chat {
    if (!this.viewOf(conv) && conv.record && this.library.chat(conv.id)) this.library.update(conv.id, { unread: true });
    // The agent now waits for the user: one who is not looking is told so, as of a finished reply.
    this.replied(conv, I18n.t('notify.asks', { text: questions[0].question }));
+   this.ruleNotice(conv, turn, 'agent_needs_input', questions[0].question);
   });
   conv.ask = null;
   this.syncAsk();
@@ -2165,15 +3110,16 @@ class Chat {
   // A helper's step (helpers.js) says whose it is.
   if (request.helper) about.title = I18n.t('helpers.asks', { name: request.helper, what: about.title });
   const rule = this.modeOf(conv) === 'ask' ? AgentTools.approvalRule?.(request.name, request.args, { cwd: request.cwd, apart: request.apart, panel: request.panel }) : null;
-  const always = rule && this.library.allowPermission ? { hint: rule.hint, save: async () => {
+  const always = rule && !request.rule && this.library.allowPermission ? { hint: rule.hint, save: async () => {
    const saved = await this.library.allowPermission(conv.id, rule.key, turn.controller.signal);
    if (!saved) throw new Error('The permission could not be saved');
   } } : null;
-  const card = new ApprovalCard({ ...about, always });
+  const card = new ApprovalCard({ ...about, always, rule: request.rule || '' });
   const pending = { ...request, card }, deck = !!this.main.querySelector('.composer');
   if (!deck) view.el.append(card.el);
   // The agent now waits for the user's OK: one who is not looking is told so, once while its steps wait together.
   if (!turn.approvals.size) this.replied(conv, I18n.t('notify.approve', { text: about.title }));
+  this.ruleNotice(conv, turn, 'permission_prompt', about.title);
   turn.approvals.add(pending);
   if (deck) (this.viewOf(conv) || this).syncAsk();
   this.onPlan?.(conv);
@@ -2263,11 +3209,17 @@ class Chat {
   view.el.classList.remove('is-streaming');
   const text = !!entry.content.trim();
   let noted = true;
-  if (error && !aborted) {
+  if (error?.rule) {
+   // A rule of the user's did not let the message through: said in a line, with nothing to retry.
+   view.el.hidden = false;
+   this.note(view, error.message);
+  } else if (error && !aborted) {
    // A summary-only turn keeps its empty answer hidden until it has a real error to show.
    view.el.hidden = false;
    this.fail(conv, view, error);
-  } else if (turn.quiet) noted = false;
+   this.rules(conv, turn, 'StopFailure', { extra: { error: ruleError(error), error_details: String(error.message || '').slice(0, 2000), last_assistant_message: String(error.message || '').slice(0, 2000) }, error: ruleError(error) }).catch(() => {});
+  } else if (turn.ruleStop) this.note(view, turn.ruleStop);
+  else if (turn.quiet) noted = false;
   else if (aborted) this.note(view, I18n.t('chat.stopped'));
   else if (FINISH_NOTES.includes(finish)) this.note(view, I18n.t(`finish.${finish}`));
   else if (!turn.text) this.note(view, I18n.t('chat.empty'));
@@ -2287,8 +3239,12 @@ class Chat {
   if (!error && !aborted && turn.waits) this.replied(conv, I18n.t('notify.waits', { text: turn.waits }));
   if (!error && !noted && !turn.quiet && text) {
    if (!turn.waits) this.replied(conv, turn.parts.findLast(part => part.entry.content.trim())?.entry.content || '');
+   this.ruleNotice(conv, turn, 'agent_completed', turn.parts.findLast(part => part.entry.content.trim())?.entry.content?.slice(0, 400) || '');
    this.foresee(conv, turn);
   }
+  // A command that ended in the background while this turn was finishing is told of in a turn of its own.
+  if (!aborted) Promise.resolve().then(() => this.wakeForJobs(conv));
+  if (!this.viewOf(conv)) this.scheduleTrim();
  }
 
  // A finished reply, for the user who may not be looking (notify.js): the chat's key and its name.
@@ -2311,7 +3267,7 @@ class Chat {
    if (messages[at]) messages[at] = { ...messages[at], cache: true };
    messages.push({ role: 'user', content: Predictions.PROMPT });
    if (conv.guess !== guess || conv.turn) return;
-   const said = await Providers.predict(turn.config, { messages, tools: this.agent(conv) ? AgentTools.schemas : null, signal: guess.controller.signal, session: this.session(conv) });
+   const said = await Providers.predict(turn.config, { messages, tools: this.agent(conv) ? AgentTools.schemas : this.activeTools(conv), signal: guess.controller.signal, session: this.session(conv) });
    if (conv.guess !== guess || conv.turn) return;
    guess.text = Predictions.clean(said);
    if (guess.text) this.onPredict(conv);
@@ -2347,13 +3303,33 @@ class Chat {
  }
 
  async compactIfNeeded(conv, turn) {
-  const used = conv.tokens || estimate(this.history(conv)), window = this.settings.windowOf(turn.config.id);
-  if (used < window * (1 - CONTEXT.reserve)) return;
+  const used = conv.tokens || estimate(this.history(conv)), plan = this.span(conv, turn.config);
+  if (this.ahead(conv, used, plan) < plan.limit) return;
+  // In economy a turn makes so many summaries at most; past them it goes on over the limit, and the agent is told once
+  // (COMPACT.perTurn). Outside economy the window itself is the limit, and the summary always comes.
+  if (plan.on && (turn.compacts || 0) >= COMPACT.perTurn) {
+   if (!turn.overflowTold) {
+    turn.overflowTold = true;
+    const step = { role: 'user', content: COMPACT.overflow };
+    turn.part?.entry?.steps?.push(step);
+   }
+   return;
+  }
   // Right after a summary there is little new to fold: what fills the window is the rest (the instructions, the record,
   // a huge file). Another summary would change nothing and would come again at every step, so the request goes as it is.
   const start = conv.messages.findLastIndex(entry => entry.role === 'compact');
-  if (start >= 0 && estimate(flat(conv.messages.slice(start + 1))) < window * COMPACT.part) return;
+  if (start >= 0 && estimate(flat(conv.messages.slice(start + 1))) < plan.room * COMPACT.part) {
+   // In economy the task's latest steps kept word for word after the summary can be what holds the chat over its
+   // limit: the summary is made again once without them (they are in it already), and no more after that.
+   if (plan.on && conv.messages[start].tail) { turn.compacts = (turn.compacts || 0) + 1; await this.compact(conv, turn, null, { bare: true }); }
+   return;
+  }
+  if (plan.on) turn.compacts = (turn.compacts || 0) + 1;
   await this.compact(conv, turn);
+  // Should the next request still not fit under the limit (a heavy start of every request), the summary is made once
+  // more without the task's latest steps, before anything is sent.
+  const made = conv.messages.findLast(entry => entry.role === 'compact');
+  if (plan.on && made?.tail && this.ahead(conv, conv.tokens, plan) >= plan.limit) await this.compact(conv, turn, null, { bare: true });
  }
 
  switchLabels(from, to) {
@@ -2365,12 +3341,17 @@ class Chat {
   };
  }
 
- async compact(conv, turn, labels = null) {
+ async compact(conv, turn, labels = null, { bare = false } = {}) {
   const messages = conv.messages;
   let at = messages.length;
   while (at > 0 && (messages[at - 1].role === 'user' || (messages[at - 1].steps && !messages[at - 1].steps.length))) at--;
   if (!at) return true;
   const middle = at === messages.length;
+  // The user's rules may hold the summary back (PreCompact), or say what it must keep.
+  const trigger = turn.compacting || turn.switch ? 'manual' : 'auto';
+  const held = await this.rules(conv, turn, 'PreCompact', { extra: { trigger, custom_instructions: null }, trigger });
+  if (held?.block) return false;
+  const keepAlso = held?.instructions || (held?.context.length ? held.context.join(' ') : '');
   const notice = this.compactNotice(true, labels);
   if (middle) {
    // A place still kept for a message the user took back would be left above the summary's line: it is let go.
@@ -2386,18 +3367,42 @@ class Chat {
    else turn.part.view.el.before(notice);
   }
   this.viewOf(conv)?.followBottom();
-  let summary = '', cost = null;
+  let summary = '';
+  const costs = [];
+  // In economy the summary and what stays after it are measured by the chat's limit, and the request that writes the
+  // summary stays under it too, so it never costs the higher price the chat is kept from.
+  const plan = this.span(conv, turn.config), ghost = window.Economy?.ghost(this.ghostOf(conv)), level = this.ghostOf(conv);
+  const room = compactRoom(plan.on ? { ...turn.config, window: plan.room } : turn.config);
+  // The transcript the summary is written from fits the request that carries it: under the chat's limit in economy,
+  // within the window of the model that writes it otherwise. What does not fit is cut from its middle.
+  const reach = Math.min(COMPACT.total, Math.floor((plan.on ? plan.limit : Number(turn.config.window) || this.settings.windowOf(turn.config.id)) * 0.8 * CONTEXT.chars));
   try {
    // A later summary reads the previous summary and what was said after it, not the messages that summary already folded.
    const earlier = messages.findLastIndex((item, k) => k < at && item.role === 'compact');
    const source = earlier >= 0 ? [messages[earlier], ...messages.slice(earlier + 1, at)] : messages.slice(0, at);
-   summary = await Providers.complete(turn.config, {
-    messages: [{ role: 'system', content: COMPACT.prompt }, { role: 'user', content: transcript(source) }],
-    maxTokens: compactRoom(turn.config),
+   // What does not fit one request is summarized part by part, each part with the summary so far: nothing is left out.
+   // A whole number: OpenAI turns down a decimal one (13,200 × 1.5 is 19,800.000000000004 in floating point).
+   const most = ghost ? Math.max(room, Math.min(Math.ceil(window.Economy.summaryTokens(level) * 1.5), Number(turn.config.output) || COMPACT.output * 4)) : room;
+   const parts = pieces(source, Math.max(Math.floor(reach / 2), reach - Math.ceil(most * CONTEXT.chars) - 4000));
+   const ask = content => Providers.complete(turn.config, {
+    messages: [{ role: 'system', content: [ghost ? `${COMPACT.prompt} ${COMPACT.ghost(ghost.words)}` : COMPACT.prompt, keepAlso ? `The user's rules ask this of the summary: ${keepAlso}` : ''].filter(Boolean).join(' ') }, { role: 'user', content }],
+    maxTokens: most,
     signal: turn.controller.signal,
     waited: true,
-    onUsage: usage => { cost = usage; },
+    onUsage: usage => { costs.push(usage); },
    });
+   for (const part of parts) {
+    // What this summary folds in: the summary so far, or for the first part the chat's previous one.
+    const prior = summary || (earlier >= 0 ? messages[earlier].summary : ''), input = summary ? `[Summary of what came before]\n${summary}\n\n${part}` : part;
+    let written = await ask(input);
+    if (!written) { summary = ''; break; }
+    const lost = prior ? dropped(prior, written) : [];
+    if (lost.length) {
+     const again = await ask(`${input}\n\n${COMPACT.again(written, lost)}`);
+     if (again && dropped(prior, again).length < lost.length) written = again;
+    }
+    summary = written;
+   }
   } catch (error) {
    // Never continue with another request to the same unavailable model after a failed summary. Let end() release
    // the turn, expose the provider error and roll back a failed model switch, with the original history intact.
@@ -2418,21 +3423,35 @@ class Chat {
   // The last two messages and the last two replies stay word for word as text, whichever model continues: the entries
   // they are read from, and the room they may take. The previous summary's last turns still count when only one new
   // exchange followed it.
-  const turns = keptSpan(messages.slice(0, at)).length;
+  // In economy, a summary made while the agent works keeps the task's latest steps word for word (`tail`).
+  // They take no more than leaves the next request under the limit, with what every request carries, the summary just
+  // written and the turns kept as text counted in.
+  // In Ghost Max more stays: more turns, and the task's latest steps, within the level's room.
+  const own = messages[at - 1], size = Number(turn.config.window) || this.settings.windowOf(turn.config.id);
+  const keptRoom = ghost ? Math.min(Math.floor(size * ghost.kept), ghost.keptMost) : Math.floor((plan.on ? plan.room : size) * COMPACT.keptShare);
+  const fit = plan.on ? Math.floor(plan.limit - (conv.base || 0) - estimate([{ content: summary }]) - plan.room * COMPACT.keptShare - COMPACT.spare) : ghost ? Math.floor(plan.limit - (conv.base || 0) - estimate([{ content: summary }]) - keptRoom - COMPACT.spare) : 0;
+  const shares = plan.on ? [Math.floor(plan.limit * COMPACT.tailShare), Math.floor(plan.limit * COMPACT.tailMost)] : ghost ? [ghost.tail, ghost.tail] : [0, 0];
+  const tail = (plan.on || ghost) && !bare && middle && fit > 0 && own?.role === 'assistant' && own.steps?.length ? tailOf(own.steps, Math.min(shares[0], fit), Math.min(shares[1], fit)) : 0;
+  if (tail) entry.tail = tail;
+  const turns = keptSpan(messages.slice(0, tail ? at - 1 : at), ghost ? { user: ghost.turns, assistant: ghost.turns } : COMPACT.turns).length;
   if (turns) {
    entry.turns = turns;
-   entry.room = Math.floor((Number(turn.config.window) || this.settings.windowOf(turn.config.id)) * COMPACT.keptShare);
+   entry.room = keptRoom;
   }
   // How many messages of the conversation went into this summary: the mark in the chat says so.
   entry.count = before.filter(item => item.role === 'user' || item.role === 'assistant').length;
-  spend(entry, cost);
+  for (const cost of costs) spend(entry, cost);
   messages.splice(at, 0, entry);
   this.nodes.set(entry, notice);
   // The chat starts anew from the summary: nothing of the requests before it is in the next one.
   conv.sent = 0;
   conv.tokens = estimate([...(await this.system(conv)).map(content => ({ content })), ...this.history(conv)]);
+  // In economy the tools count too: the next request is held to the limit on this count.
+  if (plan.on && (this.agent(conv) || this.isPlainChat(conv))) conv.tokens += Math.ceil(JSON.stringify(this.activeTools(conv) || []).length / CONTEXT.chars);
+  conv.real = 0;
   this.finishNotice(notice, true, entry.count);
   this.save(conv);
+  this.rules(conv, turn, 'PostCompact', { extra: { trigger, compact_summary: summary.slice(0, 20000) }, trigger }).catch(() => {});
   return true;
  }
 
@@ -2548,9 +3567,12 @@ class Chat {
 
  // The notes the user keeps beside a chat, for things to come back to (notepad.js shows them). The agent reads them in a
  // note from the app, and has a tool to bring one up, tick one off or write one down. It never acts on one by itself.
+ // A note with a page is read in the marks the agent writes one in (NoteFormat), so it can rewrite it keeping its look.
  padLines(conv) {
-  return (conv.pad?.items || []).filter(note => !note.done)
-   .map(note => `- [${note.id}] ${note.text.replace(/\s*\n\s*/g, ' / ')}${note.reminded ? PAD.reminded : ''}`).join('\n');
+  const line = text => { const flat = text.replace(/\s*\n\s*/g, ' / '); return flat.length > PAD.max ? `${flat.slice(0, PAD.max)}…` : flat; };
+  const words = note => (note.html && window.NoteFormat ? NoteFormat.toText(note.html) : '') || note.text;
+  return (conv.pad?.items || []).filter(note => !note.done && String(note.text || '').trim())
+   .map(note => `- [${note.id}] ${line(words(note))}${note.reminded ? PAD.reminded : ''}`).join('\n');
  }
 
  // Every change is saved at once and told to whoever shows the notes.
@@ -2560,23 +3582,62 @@ class Chat {
   this.onNotes?.(conv, change);
  }
 
+ // The agent writes a note as a page in a few plain marks (notepad.js, NoteFormat): its title, subheadings, points,
+ // checklists and coloured words; the agent reads it back as its lines.
  addNote(conv, text, by = 'user') {
-  const clean = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\n{2,}/g, '\n').trim().slice(0, PAD.max);
+  const raw = String(text ?? '').replace(/\r\n?/g, '\n').trim();
+  const page = by === 'agent' && window.NoteFormat && raw ? NoteFormat.fromText(raw.slice(0, PAD.page)) : null;
+  const clean = page ? page.text.slice(0, PAD.page) : raw.replace(/\n{2,}/g, '\n').slice(0, PAD.max);
   if (!conv?.pad || !clean) return null;
   const note = { id: `n${conv.pad.next++}`, text: clean, done: false, at: Date.now(), by, reminded: 0 };
+  if (page) note.html = page.html;
   conv.pad.items.push(note);
   this.padChanged(conv, { kind: 'add', note });
   return note;
  }
 
- // Rewritten to nothing, a note is gone. Rewritten to something else, it is a note the agent has not brought up yet.
- editNote(conv, id, text) {
+ // The agent rewrites a note at the user's word in the same marks it writes one in, so the note keeps a page's look.
+ // Rewritten, it is a note the agent has not brought up yet.
+ rewriteNote(conv, id, text) {
   const note = conv?.pad?.items.find(item => item.id === id);
-  const clean = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\n{2,}/g, '\n').trim().slice(0, PAD.max);
-  if (!note || clean === note.text) return;
-  if (!clean) { this.removeNote(conv, id); return; }
-  note.text = clean;
+  const raw = String(text ?? '').replace(/\r\n?/g, '\n').trim();
+  if (!note || !raw || !window.NoteFormat) return null;
+  const page = NoteFormat.fromText(raw.slice(0, PAD.page));
+  if (!page.text) return null;
+  note.text = page.text.slice(0, PAD.page);
+  note.html = page.html;
+  note.edited = Date.now();
   note.reminded = 0;
+  this.padChanged(conv, { kind: 'rewrite', note });
+  return note;
+ }
+
+ // A new note the user is about to write: empty until written in, and let go if left empty (notepad.js).
+ createNote(conv) {
+  if (!conv?.pad) return null;
+  const note = { id: `n${conv.pad.next++}`, text: '', html: '', done: false, at: Date.now(), by: 'user', reminded: 0 };
+  conv.pad.items.push(note);
+  this.padChanged(conv, { kind: 'add', note });
+  return note;
+ }
+
+ // A note written in its page (notepad.js): its page as kept (a few plain tags) and its words, line by line, which is
+ // what the agent reads. Rewritten, it is a note the agent has not brought up yet.
+ writeNote(conv, id, { text, html }) {
+  const note = conv?.pad?.items.find(item => item.id === id);
+  if (!note) return;
+  const words = String(text ?? '').replace(/\r\n?/g, '\n').trim().slice(0, PAD.page);
+  if (words !== note.text) note.reminded = 0;
+  note.text = words;
+  note.html = String(html ?? '');
+  note.edited = Date.now();
+  this.padChanged(conv, { kind: 'write', note });
+ }
+
+ pinNote(conv, id, pinned) {
+  const note = conv?.pad?.items.find(item => item.id === id);
+  if (!note || !!note.pinned === !!pinned) return;
+  if (pinned) note.pinned = true; else delete note.pinned;
   this.padChanged(conv, { kind: 'edit', note });
  }
 
@@ -2603,19 +3664,25 @@ class Chat {
   if (action === 'add') {
    const note = this.addNote(conv, args.text, 'agent');
    if (!note) return PAD.empty;
-   turn.pills.push({ role: 'noted', note: note.id, text: note.text });
+   turn.pills.push({ role: 'noted', note: note.id, text: PAD.pill(note.text) });
    return PAD.noted(note.id, note.text);
   }
-  if (action !== 'remind' && action !== 'done') return PAD.action;
+  if (action !== 'remind' && action !== 'done' && action !== 'edit') return PAD.action;
   const id = String(args.id ?? '').trim().replace(/^\[|\]$/g, ''), note = conv.pad.items.find(item => item.id === id);
   if (!note) return `${PAD.none(id)} The notepad as it stands now:\n${this.padLines(conv) || TOOL_NOTES.padEmpty}`;
   if (action === 'done') {
    this.checkNote(conv, note.id, true);
    return PAD.ticked(note.text);
   }
+  if (action === 'edit') {
+   const rewritten = this.rewriteNote(conv, note.id, args.text);
+   if (!rewritten) return PAD.empty;
+   turn.pills.push({ role: 'noted', edited: true, note: note.id, text: PAD.pill(rewritten.text) });
+   return PAD.rewritten(note.id, NoteFormat.toText(rewritten.html));
+  }
   if (note.done) return PAD.done;
   note.reminded = Date.now();
-  turn.pills.push({ role: 'reminder', note: note.id, text: note.text });
+  turn.pills.push({ role: 'reminder', note: note.id, text: PAD.pill(note.text) });
   this.padChanged(conv, { kind: 'remind', note });
   return PAD.shown(note.text);
  }
@@ -2665,6 +3732,16 @@ class Chat {
   return `${(action === 'edit' ? ROUTINE.changed : action === 'pause' ? ROUTINE.paused : ROUTINE.resumed)(result.item)} ${ROUTINE.clock()}`;
  }
 
+ // The agent's hand on the user's calendar (calendar-agent.js). A change to an entry the user made waits for their OK,
+ // on the card every other step asks with.
+ useCalendar(conv, turn, view, args) {
+  return CalendarAgent.use({
+   conv, turn, args, mode: this.isPlainChat(conv) ? 'ask' : this.modeOf(conv),
+   waiting: () => (turn.queue.length ? TOOL_NOTES.message : ''),
+   ask: request => this.approve(conv, turn, view, { name: 'calendar', args: request, cwd: this.cwd(conv) }),
+  });
+ }
+
  // A routine the user set up, changed or took away by hand stands in its chat as a pill, as one of the agent's does.
  // While the agent is at work there it comes after the agent's step, with the agent's own pills.
  markRoutine(conv, kind, item) {
@@ -2703,42 +3780,49 @@ class Chat {
   if (!conv) {
    conv = new Conversation(record);
    this.conversations.set(item.chat, conv);
-   conv.ready = this.load(conv);
+   conv.loading = true;
+   conv.ready = Promise.resolve(this.load(conv)).finally(() => { conv.loading = false; });
   }
   if (conv.locked) return;
-  try { await conv.ready; } catch { return; }
-  while (conv.turn) await new Promise(resolve => setTimeout(resolve, 1500));
-  if (!this.library.chat(item.chat) || conv.locked) return;
-  const config = this.routineConfig(conv, item);
-  const entry = { role: 'user', text: item.text, attachments: [], content: ROUTINE.run(item, at), routine: { id: item.id, at }, at: window.MessageDates?.now() ?? Date.now() };
-  const el = RoutinePill.build({ kind: 'ran', routine: item.id, at, text: item.text });
-  window.MessageDates?.mark(el, entry.at);
-  this.attach(conv);
-  conv.list.append(el);
-  this.nodes.set(entry, el);
-  if (conv === this.active) {
-   this.main.classList.remove('is-empty');
-   this.follow = true;
-  }
-  RoutinePill.enter(el);
-  this.library.update(conv.id, { updated: Date.now() });
-  // Without a model to run on, the chat says so where the reply would stand, as it does for a message.
-  if (!config.ready) {
+  conv.pinnedByRoutine = (conv.pinnedByRoutine || 0) + 1;
+  try {
+   try { await conv.ready; } catch { return; }
+   while (conv.turn) await new Promise(resolve => setTimeout(resolve, 1500));
+   if (!this.library.chat(item.chat) || conv.locked) return;
+   const config = this.routineConfig(conv, item);
+   const entry = { role: 'user', text: item.text, attachments: [], content: ROUTINE.run(item, at), routine: { id: item.id, at }, at: window.MessageDates?.now() ?? Date.now() };
+   const el = RoutinePill.build({ kind: 'ran', routine: item.id, at, text: item.text });
+   window.MessageDates?.mark(el, entry.at);
+   this.attach(conv);
+   conv.list.append(el);
+   this.nodes.set(entry, el);
+   if (conv === this.active) {
+    this.main.classList.remove('is-empty');
+    this.follow = true;
+   }
+   RoutinePill.enter(el);
+   this.library.update(conv.id, { updated: Date.now() });
+   // Without a model to run on, the chat says so where the reply would stand, as it does for a message.
+   if (!config.ready) {
+    conv.messages.push(entry);
+    this.save(conv);
+    const view = this.assistantMessage(conv);
+    view.el.classList.remove('is-streaming');
+    view.status.remove();
+    conv.list.append(view.el);
+    this.note(view, I18n.t('routine.noModel'));
+    return;
+   }
+   const turn = this.begin(conv, config);
    conv.messages.push(entry);
-   this.save(conv);
-   const view = this.assistantMessage(conv);
-   view.el.classList.remove('is-streaming');
-   view.status.remove();
-   conv.list.append(view.el);
-   this.note(view, I18n.t('routine.noModel'));
-   return;
+   this.openPart(conv, turn);
+   this.onChange();
+   this.viewOf(conv)?.followBottom();
+   await this.drive(conv, turn);
+  } finally {
+   conv.pinnedByRoutine = Math.max(0, (conv.pinnedByRoutine || 1) - 1);
+   if (!this.viewOf(conv)) this.scheduleTrim();
   }
-  const turn = this.begin(conv, config);
-  conv.messages.push(entry);
-  this.openPart(conv, turn);
-  this.onChange();
-  this.viewOf(conv)?.followBottom();
-  await this.drive(conv, turn);
  }
 
  // A message from Telegram (telegram-agent.js): it runs in a chat of its own for that user, made the first time, and the
@@ -2982,12 +4066,14 @@ class Chat {
  async runShared(conv, turn, view, { name, args, id, cwd, apart, shared, stopped }) {
   const holder = turn.next || view, releases = [];
   for (const kind of ['build', 'git'].filter(kind => shared[kind])) {
+   // A message sent now waits: a command that would wait for another agent's build or git first is not started.
+   if (this.forMessage(turn) && Desk.others(conv, cwd).some(peer => peer.running.has(kind))) { releases.forEach(done => done()); return TOOL_NOTES.notDone; }
    let line = null;
-   const release = await Desk.take(conv, cwd, kind, turn.controller.signal, () => {
+   const release = await Desk.take(conv, cwd, kind, this.stepSignal(turn), () => {
     line ||= this.showLine(holder, I18n.t('chat.waiting'));
    });
    this.hideLine(line);
-   if (!release) { releases.forEach(done => done()); return TOOL_NOTES.cancelled; }
+   if (!release) { releases.forEach(done => done()); return turn.controller.signal.aborted ? TOOL_NOTES.cancelled : TOOL_NOTES.notDone; }
    releases.push(release);
   }
   try {
@@ -2996,38 +4082,51 @@ class Chat {
    const peers = Desk.others(conv, cwd).length > 0, planned = this.planWatch(conv);
    const token = peers || planned ? await AgentTools.mark(cwd) : '';
    const before = shared.server ? new Set(await AgentTools.ports()) : null;
-   const done = await Promise.race([AgentTools.run(name, args, { id, cwd, apart }), stopped]);
+   const running = AgentTools.run(name, args, { id, cwd, apart });
+   const done = await Promise.race([running, stopped]);
    if (done === TOOL_NOTES.cancelled) return done;
-   const notes = [];
-   if (token) {
-    const found = await AgentTools.changes(token);
-    if (planned) PlanProof.note(conv, PlanProof.changes(found, shown => AgentTools.place(cwd, shown)));
-    const crossed = [];
-    if (peers) {
-     for (const shown of [...found.touched, ...found.removed].slice(0, 200)) {
-      const full = AgentTools.place(cwd, shown), held = full && Desk.holder(conv, full);
-      if (held) crossed.push(`${shown} (${this.peerName(conv, held)})`);
-      else if (full) Desk.claim(conv, full, shown);
-     }
-    }
-    if (crossed.length) notes.push(`Note from the app: this command also changed files another agent is changing right now: ${crossed.slice(0, 8).join(', ')}. Tell the user, and do not touch them again.`);
+   // Sent a message now, a command goes on in the background, and holds its place at the build or in git till it ends.
+   const seen = { cwd, token, before, peers, planned };
+   if (done === TOOL_NOTES.cut && name === AgentTools.shell) {
+    const held = releases.splice(0);
+    return this.keepRunning(conv, { id, name, args, running, finish: output => this.afterCommand(conv, turn, output, seen), after: () => held.forEach(free => free()) });
    }
-   if (before) {
-    let opened = [];
-    for (const until = Date.now() + DESK.settle; !opened.length && Date.now() < until && !turn.controller.signal.aborted;) {
-     await new Promise(resolve => setTimeout(resolve, 500));
-     opened = (await AgentTools.ports()).filter(port => !before.has(port));
-    }
-    for (const port of opened) Desk.servers.set(port, { conv, chat: this, at: Date.now() });
-    if (planned) PlanProof.note(conv, opened.map(port => ({ kind: 'server', port })));
-    if (opened.length) notes.push(`Note from the app: this computer now listens on port ${opened.join(', ')}, which this command opened.`);
-   }
-   return notes.length ? `${done}\n\n${notes.join('\n')}` : done;
+   return await this.afterCommand(conv, turn, done, seen);
   } finally {
    releases.forEach(done => done());
   }
  }
 
+
+ // What the app saw a command do, once it has ended: the files it changed (for the plan's proofs, and against another
+ // agent's files) and the ports it opened, added to what it printed.
+ async afterCommand(conv, turn, done, { cwd, token, before, peers, planned }) {
+  const notes = [];
+  if (token) {
+   const found = await AgentTools.changes(token);
+   if (planned) PlanProof.note(conv, PlanProof.changes(found, shown => AgentTools.place(cwd, shown)));
+   const crossed = [];
+   if (peers) {
+    for (const shown of [...found.touched, ...found.removed].slice(0, 200)) {
+     const full = AgentTools.place(cwd, shown), held = full && Desk.holder(conv, full);
+     if (held) crossed.push(`${shown} (${this.peerName(conv, held)})`);
+     else if (full) Desk.claim(conv, full, shown);
+    }
+   }
+   if (crossed.length) notes.push(`Note from the app: this command also changed files another agent is changing right now: ${crossed.slice(0, 8).join(', ')}. Tell the user, and do not touch them again.`);
+  }
+  if (before) {
+   let opened = [];
+   for (const until = Date.now() + DESK.settle; !opened.length && Date.now() < until && !turn.controller.signal.aborted;) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    opened = (await AgentTools.ports()).filter(port => !before.has(port));
+   }
+   for (const port of opened) Desk.servers.set(port, { conv, chat: this, task: this.taskOf(conv), at: Date.now() });
+   if (planned) PlanProof.note(conv, opened.map(port => ({ kind: 'server', port })));
+   if (opened.length) notes.push(`Note from the app: this computer now listens on port ${opened.join(', ')}, which this command opened.`);
+  }
+  return notes.length ? `${done}\n\n${notes.join('\n')}` : done;
+ }
 
  // Whether the agent itself set the whole record to `brief` after the latest note of it, with write: then the request
  // holds it already, in the agent's own call, and a note would only repeat it. After a summary that call is gone, and
@@ -3047,8 +4146,37 @@ class Chat {
  }
 
  // The schemas this chat's agent is given. The mini chat over this chat gets the same record tool.
- toolSchemas() {
-  return AgentTools.schemas;
+ toolSchemas(conv = null) {
+  const most = conv ? this.recordLimit(conv) : RECORD.chars;
+  if (most === RECORD.chars) return AgentTools.schemas;
+  return AgentTools.schemas.map(tool => tool.function.name !== 'record' ? tool : { ...tool, function: { ...tool.function, description: tool.function.description.replace(RECORD.most(RECORD.chars), RECORD.most(most)) } });
+ }
+
+ // ---- Ghost Max (economy.js)
+
+ // The chat's level of Ghost Max: 0, 1 or 2. A chat keeps the level it was given; one not sent yet has the level new
+ // chats get. Plain Chat mode keeps no private agent record, so Ghost Max is never active there.
+ ghostOf(conv = this.active) {
+  if (this.isPlainChat(conv)) return 0;
+  const own = conv?.record ? conv.record.ghost : conv?.ghost ?? window.Economy?.ghostLevel;
+  return window.Economy?.ghost(own) ? own : 0;
+ }
+
+ // The chat on screen goes to Ghost Max at `level` (0: back to none); it saves nothing meanwhile, and new chats will too.
+ setGhost(level) {
+  const conv = this.active, ghost = window.Economy?.ghost(level) ? level : 0;
+  if (!conv || conv.locked || this.isPlainChat(conv)) return false;
+  window.Economy?.set(0, ghost);
+  if (this.ghostOf(conv) === ghost && this.economyOf(conv) === 0) return true;
+  if (conv.record) this.library.update(conv.id, { ghost, economy: 0 });
+  else Object.assign(conv, { ghost, economy: 0 });
+  this.onChange();
+  return true;
+ }
+
+ // How many characters the chat's private record may hold.
+ recordLimit(conv) {
+  return window.Economy?.ghost(this.ghostOf(conv))?.record || RECORD.chars;
  }
 
  // A chat's plan (agent-plan.js): the latest one kept on its replies, and where it is kept.
@@ -3086,8 +4214,11 @@ class Chat {
  // The agent's plan. Every change of it is kept on this reply, so the chat holds it from here on; the agent is answered
  // with the plan as it now stands, so no note has to tell it again. Nothing of it waits for approval.
  async usePlan(conv, turn, args) {
-  const { plan, text } = AgentPlan.apply(this.planOf(conv), args, { work: conv.planWork || 0, check: conv.planCheck || null });
+  const { plan, text } = AgentPlan.apply(this.planOf(conv), args, { work: conv.planWork || 0, check: conv.planCheck || null, answered: !!conv.planAnswered });
   if (!plan) return text;
+  // The user's rules see the plan's steps made (TaskCreated) and closed (TaskCompleted), and may refuse either.
+  const ruled = await this.rulePlan(conv, turn, args, plan);
+  if (ruled) return ruled;
   // A step closes once the app has looked at its result itself (plan-proof.js): before that it may be sent back, or
   // be shown what the app found first. The step keeps how it was shown to work, for the top of the chat.
   if (args.action === 'done' && this.planWatch(conv)) {
@@ -3101,9 +4232,11 @@ class Chat {
   }
   turn.part.entry.plan = plan;
   turn.planned = true;
-  // A closed step's proof stands for the work done until then: the next step needs work of its own.
-  if (args.action === 'start' || args.action === 'done') conv.planWork = 0;
-  if (args.action === 'start') { conv.planCheck = null; PlanProof.begin(conv); }
+  // A closed step uses up one piece of the work done: work done at once (five pages read together) closes as many steps
+  // in a row, and a step with nothing done for it is still refused. A new plan starts with none.
+  if (args.action === 'start') conv.planWork = 0;
+  if (args.action === 'done') conv.planWork = Math.max(0, (conv.planWork || 0) - 1);
+  if (args.action === 'start') { conv.planCheck = null; conv.planAnswered = false; PlanProof.begin(conv); }
   if (args.action === 'done') PlanProof.closed(conv);
   if (args.action === 'wait') turn.waits = plan.wait;
   this.onPlan?.(conv);
@@ -3156,7 +4289,7 @@ class Chat {
  // A model left to judge alone often does a task of several parts without a plan. Once a turn has done a good many
  // steps of work and no plan stands open, the agent is told so, once a turn; a task that is one small thing goes on.
  planNudge(conv, turn) {
-  if (this instanceof SideChat || turn.nudged || turn.planned || (turn.work || 0) < AgentPlan.PLAN.nudge) return '';
+  if (this instanceof SideChat || this.isPlainChat(conv) || turn.nudged || turn.planned || (turn.work || 0) < AgentPlan.PLAN.nudge) return '';
   if (AgentPlan.open(this.planOf(conv)).length) return '';
   turn.nudged = true;
   return TOOL_NOTES.planNudge;
@@ -3165,11 +4298,15 @@ class Chat {
  // A turn that ends while its plan has open steps goes back to them, a couple of times at most: an agent says it is done
  // far more often than it is. Not when it waits for the user, ran out of room or was stopped.
  planBack(conv, turn, finish) {
-  if (turn.quiet || FINISH_NOTES.includes(finish) || turn.controller.signal.aborted || (turn.planBack || 0) >= AgentPlan.PLAN.returns) return '';
+  if (this.isPlainChat(conv) || turn.quiet || FINISH_NOTES.includes(finish) || turn.controller.signal.aborted || (turn.planBack || 0) >= AgentPlan.PLAN.returns) return '';
+  // Nor while a command it left in the background still runs: the turn just ends, and the command's end brings the agent
+  // back to its plan (wakeForJobs), as helpers' reports do; sent back now, it would only wait for it, step after step.
+  if (this.jobsRunning(conv)) return '';
   const view = this.planView(conv), left = AgentPlan.open(view?.plan);
   if (!left.length || view.waiting) return '';
   turn.planBack = (turn.planBack || 0) + 1;
-  return TOOL_NOTES.planBack(left.map(step => `${view.plan.steps.indexOf(step) + 1}. ${step.text}`).join('; '));
+  const list = left.map(step => `${view.plan.steps.indexOf(step) + 1}. ${step.text}`).join('; ');
+  return conv.planAnswered ? TOOL_NOTES.planAnswered(list) : TOOL_NOTES.planBack(list);
  }
 
  // The answer that follows a plan finished in this turn is read once for its sources (plan-proof.js): links never opened
@@ -3207,7 +4344,8 @@ class Chat {
     if (now.indexOf(old, at + 1) >= 0) return RECORD.twice;
     text = `${now.slice(0, at)}${clean(args.new_text)}${now.slice(at + old.length)}`.replace(/\n{3,}/g, '\n\n').trim();
    }
-   if (text.length > RECORD.chars) return RECORD.big(text.length);
+   const most = this.recordLimit(this instanceof SideChat ? this.origin : conv);
+   if (text.length > most) return RECORD.big(text.length, most);
    saved = await this.library.saveRecord(conv.id, text);
   }
   catch { return RECORD.failed; }
@@ -3274,32 +4412,39 @@ class Chat {
   conv.keeping = true;
   try {
    if (conv.brief == null) conv.brief = (await this.library.record(conv.id).catch(() => '')) || '';
-   const record = this instanceof SideChat && typeof this.origin?.brief === 'string' ? this.origin.brief : conv.brief;
-   let cost = null;
-   const answer = await Providers.complete(turn.config, {
-    messages: FactKeeper.messages({ exchange: FactKeeper.exchange(entries), record, memory: memoryOn ? Memory.lines() : '', memoryOn }),
-    maxTokens: FactKeeper.KEEP.answer,
-    onUsage: usage => { cost = usage; },
-   });
-   // A new reply under way writes the record itself: this look is left for the next one, which starts from the same place.
-   if (conv.turn) return;
-   const found = FactKeeper.verdict(answer);
-   if (recordOn) {
-    for (const fact of found.record) await this.useRecord(conv, turn, fact.add ? { action: 'add', text: fact.add } : { action: 'edit', old_text: fact.old, new_text: fact.new });
-   }
-   if (memoryOn) {
-    for (const fact of found.memory) this.useMemory(conv, turn, fact.save ? { action: 'save', text: fact.save } : { action: 'update', id: fact.id, text: fact.text });
+   // The record as large as this chat keeps it (a Ghost Max chat holds more), so that nothing in it is written twice.
+   const owner = this instanceof SideChat ? this.origin : conv, most = this.recordLimit(owner);
+   const reply = conv.messages.findLast(entry => entry.role === 'assistant' && entry.turn === turn.id);
+   let cost = null, saved = false;
+   // The exchange whole, the user's words and the reply in full; one too long for one look is looked at in parts.
+   for (const part of FactKeeper.pieces(FactKeeper.exchange(entries))) {
+    const record = this instanceof SideChat && typeof this.origin?.brief === 'string' ? this.origin.brief : conv.brief;
+    cost = null;
+    const answer = await Providers.complete(turn.config, {
+     messages: FactKeeper.messages({ exchange: part, record, memory: memoryOn ? Memory.lines() : '', memoryOn, most }),
+     maxTokens: FactKeeper.KEEP.answer,
+     onUsage: usage => { cost = usage; },
+    });
+    // A new reply under way writes the record itself: this look is left for the next one, which starts from the same place.
+    if (conv.turn) return;
+    const found = FactKeeper.verdict(answer);
+    if (recordOn) {
+     for (const fact of found.record) await this.useRecord(conv, turn, fact.add ? { action: 'add', text: fact.add } : { action: 'edit', old_text: fact.old, new_text: fact.new });
+    }
+    if (memoryOn) {
+     for (const fact of found.memory) this.useMemory(conv, turn, fact.save ? { action: 'save', text: fact.save } : { action: 'update', id: fact.id, text: fact.text });
+    }
+    // What the look cost is the reply's, where the chat's stats count it.
+    if (reply && cost) spend(reply, cost);
+    if (cost || found.memory.length) saved = true;
    }
    conv.keptTo = last;
-   // What the look cost is the reply's, where the chat's stats count it; the memory's mark stands after the reply's own.
-   const reply = conv.messages.findLast(entry => entry.role === 'assistant' && entry.turn === turn.id);
-   if (reply && cost) spend(reply, cost);
    if (turn.pills.length) {
     let after = turn.part.view.el;
     while (after.nextElementSibling?.classList.contains('thread-note')) after = after.nextElementSibling;
     this.postPills(conv, turn, after);
    }
-   if ((cost || found.memory.length) && conv.record && this.library.chat(conv.id)) this.save(conv);
+   if (saved && conv.record && this.library.chat(conv.id)) this.save(conv);
   } finally {
    conv.keeping = false;
   }
@@ -3331,7 +4476,7 @@ class Chat {
    if (after.isConnected) after.after(el);
    else conv.list.append(el);
    after = el;
-   (entry.role === 'memory' ? MemoryPill : entry.role === 'asked' ? AskRecord : entry.role === 'routine' ? RoutinePill : entry.role === 'skill' ? SkillPill : NotePill).enter(el);
+   (entry.role === 'memory' ? MemoryPill : entry.role === 'asked' ? AskRecord : entry.role === 'routine' ? RoutinePill : entry.role === 'calendar' ? CalendarPill : entry.role === 'skill' ? SkillPill : NotePill).enter(el);
    this.viewOf(conv)?.followBottom();
   }
  }
@@ -3365,9 +4510,14 @@ class Chat {
   let mini = null;
   for (const entry of side?.messages || []) if (entry.usage && !entry.forked && (entry.role === 'assistant' || entry.role === 'compact')) addUp(mini ||= tokens(), entry.usage);
   const order = [...models.keys()];
+  // What went at the full price: new tokens and the model's own words; what the provider read from its cache costs a
+  // fraction.
   return {
    version: 1,
-   models: order.map(id => ({ id, name: this.settings.find(id)?.name || String(id).split(':').pop(), ...models.get(id) })),
+   models: order.map(id => {
+    const u = models.get(id);
+    return { id, name: this.settings.find(id)?.name || String(id).split(':').pop(), ...u, fresh: Math.max(0, u.input - u.cached) + u.output };
+   }),
    turns: [...turns.values()].map(({ model, spent }) => ({ m: order.indexOf(model), t: spent.input + spent.output, c: spent.cached })),
    mini,
    context: { used: conv.tokens || 0, window: this.settings.windowOf(this.modelOf(conv)) },
@@ -3492,6 +4642,7 @@ class Chat {
   if (entry.role === 'fork') return this.forkNotice(entry);
   if (entry.role === 'reminder' || entry.role === 'noted') return NotePill.build(entry);
   if (entry.role === 'routine') return RoutinePill.build(entry);
+  if (entry.role === 'calendar' && window.CalendarPill) return CalendarPill.build(entry);
   if (entry.role === 'skill') return SkillPill.build(entry);
   if (entry.role === 'memory') return MemoryPill.build(entry);
   if (entry.role === 'asked') return AskRecord.build(entry);
@@ -3908,7 +5059,7 @@ function movedNotice() {
 class SideChat extends Chat {
  constructor({ library, origin, model, effort = '', ...options }) {
   const state = { seen: 0 };
-  const record = { id: origin.id, title: '', folder: origin.record.folder, created: 0, updated: 0, pinned: false, named: true, model, effort: effort || origin.record.effort || origin.effort || '', speed: origin.record.speed || origin.speed || 'standard', mode: origin.record.mode || origin.mode || options.settings.mode };
+  const record = { id: origin.id, title: '', folder: origin.record.folder, created: 0, updated: 0, pinned: false, named: true, model, economy: origin.record.economy, ghost: origin.record.ghost, effort: effort || origin.record.effort || origin.effort || '', speed: origin.record.speed || origin.speed || 'standard', mode: origin.record.mode || origin.mode || options.settings.mode };
   if (library.isHome(origin.record)) record.space = origin.record.space;
   if (origin.record.session) record.session = origin.record.session;
   super({ ...options, library: {
@@ -3933,6 +5084,7 @@ class SideChat extends Chat {
    permissions: () => library.permissions(origin.id),
    allowPermission: (_id, rule, signal) => library.allowPermission(origin.id, rule, signal),
   } });
+  this.warmLimit = Infinity;
   this.state = state;
   this.origin = origin;
   this.waiting = null;
@@ -3970,8 +5122,8 @@ class SideChat extends Chat {
  }
 
  // A plan is shown at the top of its chat: the mini chat's agent, asked things on the side, keeps none.
- toolSchemas() {
-  return super.toolSchemas().filter(tool => tool.function.name !== 'plan');
+ toolSchemas(conv = null) {
+  return super.toolSchemas(conv && this.origin).filter(tool => tool.function.name !== 'plan');
  }
 
  replied(conv, text) {
@@ -4089,7 +5241,7 @@ class SideChat extends Chat {
 
 Chat.splitQuotes = splitQuotes;
 // What the agent's helpers (helpers.js) run on: the same desk, notes and steps as a chat's own agent.
-Chat.internals = { Desk, TOOL_NOTES, UNDONE, assistantStep, imageStep, estimate, spend, sharedKinds, CONTEXT, COMPACT, compactRoom };
+Chat.internals = { Desk, TOOL_NOTES, UNDONE, assistantStep, imageStep, estimate, spend, sharedKinds, CONTEXT, COMPACT, compactRoom, parts };
 window.Chat = Chat;
 window.SideChat = SideChat;
 })();

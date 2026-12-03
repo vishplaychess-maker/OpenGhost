@@ -7,9 +7,14 @@ const bridge = window.openghost?.llm || null;
 const listeners = new Map();
 bridge?.onEvent(data => listeners.get(data.id)?.(data));
 
-// The least window a model needs to hold the agent's instructions and tools (about 12,400 tokens) and still answer.
-const NEED = 16000;
-const NAMES = { deepseek: 'DeepSeek', openai: 'OpenAI', chatgpt: 'ChatGPT', grok: 'Grok', anthropic: 'Anthropic', openrouter: 'OpenRouter', nvidia: 'NVIDIA', gemini: 'Gemini', venice: 'Venice', iteracompute: 'IteraCompute', zro: 'Zro', infron: 'Infron', tokenharbor: 'Token Harbor', yeta: 'Yeta', wusrouter: 'WusRouter', coarena: 'Coarena', nararouter: 'NaraRouter', crowllm: 'CrowLLM', refuseless: 'Refuseless', '100milionseek': '100milionseek', modeluxai: 'ModelUXAI', cantrust: 'CanTrust', sandbase: 'SandBase', local: 'Local', custom: 'Custom API' };
+// The least window a model is offered with. Every request of an agent's chat carries its base, which no summary makes
+// smaller: the instructions, their formatting guide and the tools (about 29,000 tokens as the app counts them, 20,956
+// as GPT-6 Luna did), the chat's private record once full (about 12,000) and the app's notes (tests/model-window.cjs). Above it the work needs room of its own (economy.js, ROOM),
+// and a chat is summarized at 90% of its window. A model with less would summarize every few steps and forget its
+// work: it is not offered at all (settings.js), as the agent's work matters more than the number of models.
+const AGENT = 48000, ROOM = 48000;
+const NEED = Math.ceil((AGENT + ROOM) / 0.9 / 1000) * 1000;
+const NAMES = { deepseek: 'DeepSeek', openai: 'OpenAI', chatgpt: 'ChatGPT', grok: 'Grok', anthropic: 'Anthropic', openrouter: 'OpenRouter', 'opencode-go': 'OpenCode Go', opencode: 'OpenCode', copilot: 'GitHub Copilot', nvidia: 'NVIDIA', gemini: 'Gemini', venice: 'Venice', iteracompute: 'IteraCompute', zro: 'Zro', infron: 'Infron', tokenharbor: 'Token Harbor', yeta: 'Yeta', wusrouter: 'WusRouter', coarena: 'Coarena', nararouter: 'NaraRouter', crowllm: 'CrowLLM', refuseless: 'Refuseless', '100milionseek': '100milionseek', modeluxai: 'ModelUXAI', cantrust: 'CanTrust', sandbase: 'SandBase', local: 'Local', custom: 'Custom API' };
 // The providers whose engine can carry a temperature: each engine exports the same word, and the test beside this file
 // checks the two lists agree, so an engine cannot quietly promise it here and drop it there, or the reverse.
 const TEMPERATURE = new Set(['openai', 'anthropic', 'deepseek', 'gemini', 'openrouter', 'nvidia', 'venice', 'iteracompute', 'zro', 'infron', 'tokenharbor', 'yeta', 'wusrouter', 'coarena', 'nararouter', 'crowllm', 'refuseless']);
@@ -31,6 +36,8 @@ function explain(provider, { status = 0, code = '', message = '' }) {
  if (provider === 'local') return code === 'network' ? I18n.t('error.local') : message || I18n.t('error.statusOf', { provider: name, status });
  // A service at the user's own address: the same, but a key it does not take is said as with any other provider.
  if (provider === 'custom' && status !== 401) return code === 'network' ? I18n.t('error.custom') : message || I18n.t('error.statusOf', { provider: name, status });
+ if (provider === 'copilot' && code === 'copilot_cli_missing') return I18n.t('error.copilot.cli');
+ if (provider === 'copilot' && code === 'copilot_not_logged_in') return I18n.t('error.copilot.login');
  if (code === 'network') return I18n.t('error.connect', { provider: name });
  if (status === 401) return I18n.t(provider === 'chatgpt' ? 'error.signin' : provider === 'grok' ? 'error.signinGrok' : 'error.key', { provider: name });
  if (status === 402 || QUOTA.has(code)) return I18n.t('error.quota', { provider: name });
@@ -133,7 +140,7 @@ function viaMain(config, { messages, tools, signal, onReasoning, onContent, onAc
  const id = `llm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
  const request = {
   provider: config.provider, key: config.key, address: config.address, window: config.window, model: config.model, effort: config.effort, vision: config.vision,
-  thinking: config.thinking, output: config.output, fast: config.fast === true, ultraEffort: config.ultraEffort, fastBeta: config.fastBeta || '', speed: config.speed || 'standard', messages, tools, maxTokens, session, once, aside,
+  thinking: config.thinking, output: config.output, route: config.route, fast: config.fast === true, ultraEffort: config.ultraEffort, fastBeta: config.fastBeta || '', speed: config.speed || 'standard', messages, tools, maxTokens, session, once, aside,
  };
  return new Promise((resolve, reject) => {
   const partial = { content: '', reasoning: '', toolCalls: [], finishReason: null, usage: null };
@@ -151,7 +158,7 @@ function viaMain(config, { messages, tools, signal, onReasoning, onContent, onAc
     partial.reasoning += event.delta;
     onReasoning?.(event.delta, partial);
    } else if (event.type === 'activity') {
-    onActivity?.();
+    onActivity?.(event);
    } else if (event.type === 'done') {
     finish();
     // The provider learned something about the model on the way: what the picker and the effort control show is out of date.
@@ -173,9 +180,10 @@ function counted(config, result) {
  return result;
 }
 
-function heard(begin, onContent, onReasoning) {
+// `onCalling`: the model has begun to write a call of a tool (its name or its arguments), not only to think.
+function heard(begin, onContent, onReasoning, onCalling) {
  return {
-  onActivity: begin,
+  onActivity: event => { begin(); if (event?.calling) onCalling?.(); },
   onContent: (delta, partial) => { if (delta) begin(); onContent?.(delta, partial); },
   onReasoning: (delta, partial) => { if (delta) begin(); onReasoning?.(delta, partial); },
  };
@@ -184,7 +192,7 @@ function heard(begin, onContent, onReasoning) {
 async function stream(config, options) {
  // A model whose window is smaller than the agent's instructions would lose them without a word: said before it is asked.
  if (config.window && config.window < NEED) throw new ProviderError(I18n.t('error.window', { window: config.window.toLocaleString('en-US'), need: NEED.toLocaleString('en-US') }));
- const { messages, tools, signal, onReasoning, onContent, onRetry, onFallback, retryBudget, fallbacks = [] } = options;
+ const { messages, tools, signal, onReasoning, onContent, onCalling, onRetry, onFallback, retryBudget, fallbacks = [] } = options;
  // The models that may answer when this one cannot, in the order the person put them in. A list with nothing in it
  // leaves everything exactly as it was before a fallback was ever named.
  const spare = (Array.isArray(fallbacks) ? fallbacks : []).filter(Boolean);
@@ -192,7 +200,7 @@ async function stream(config, options) {
  const send = asked => begin => {
   // Anything of an answer reaching the screen is shared by every attempt: each endure() only guards its own, and a
   // half-written reply must keep the next model from starting another.
-  const live = heard(() => { touched = true; begin(); }, onContent, onReasoning);
+  const live = heard(() => { touched = true; begin(); }, onContent, onReasoning, onCalling);
   if (asked.provider !== 'deepseek') return viaMain(asked, { ...options, ...live });
   return DeepSeek.streamChat({ key: asked.key, model: asked.model, effort: asked.effort, vision: asked.vision, temperature: asked.temperature, messages, tools, signal, ...live });
  };
@@ -261,7 +269,7 @@ function sideComplete(config, { messages, signal, maxTokens, waited = false, ...
  const effort = efforts.includes('none') ? 'none' : efforts[0] || 'low';
  // A model that always thinks spends its room on thinking first, so it gets room for both. So does a service's model:
  // its "none" is only offered, and one that turns it down is asked again with nothing said and thinks as it likes.
- const room = config.provider === 'anthropic' || config.provider === 'custom' || config.provider === 'nvidia' || !efforts.includes('none') ? Math.max(maxTokens, 2048) : maxTokens;
+ const room = config.provider === 'anthropic' || config.provider === 'custom' || config.provider === 'nvidia' || config.route?.kind === 'messages' || !efforts.includes('none') ? Math.max(maxTokens, 2048) : maxTokens;
  return viaMain({ ...config, effort, speed: waited ? config.speed : 'standard' }, { messages, signal, maxTokens: room, once: true, ...live });
 }
 
@@ -328,5 +336,5 @@ async function speed({ provider, key, model }) {
  return { fast: reply?.fast === true };
 }
 
-window.Providers = { stream, complete, predict, models, account, speed, retry, NAMES, NEED, available: !!bridge, takesTemperature: provider => TEMPERATURE.has(provider) };
+window.Providers = { stream, complete, predict, models, account, speed, retry, NAMES, NEED, AGENT, available: !!bridge, takesTemperature: provider => TEMPERATURE.has(provider) };
 })();

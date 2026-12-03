@@ -20,6 +20,7 @@ let chatList = null;
 let folderPill = null;
 let modelStage = null;
 let effortSlider = null;
+let economyArc = null;
 let notepad = null;
 // Routines (routines.js): the panel of the chat's own, opened from its button, and the one that sets a routine up with a
 // chat of its own, opened from the sidebar. The app's window runs them; the quick chat's only reads and sets them.
@@ -31,6 +32,7 @@ let helperIsland = null;
 let updatePill = null;
 let sidePanels = null;
 let splitView = null;
+let workspaceMode = null;
 const MAIN_WINDOW = !window.openghost?.quick;
 Routines.load();
 Skills.load();
@@ -88,15 +90,25 @@ window.addEventListener('pagehide', () => {
 const UNSENT_DELAY = 300;
 let written = null, unsentTimer = 0;
 const chat = new Chat({
-  main, thread, bottom: threadBottom, settings, library, onChange: syncAll, onList: list => threadScrollbar.observe(list), onRecall: recall,
+  main, thread, bottom: threadBottom, settings, library, onChange: syncAll, onList: list => threadScrollbar.observe(list), onUnload: list => threadScrollbar.unobserve(list), onRecall: recall,
   onNotes: (conv, change) => { notepad?.onNotes(conv, change); splitView?.pane?.notepad?.onNotes(conv, change); },
   onLeave: conv => putAway(conv),
   onPredict: conv => { if (conv === chat.active) syncComposer(); splitView?.pane?.sync(); },
   onPlan: conv => { if (conv === chat.active) planIsland?.sync(); chat.syncAsk(); splitView?.pane?.sync(); },
 });
 if (MAIN_WINDOW) planIsland = new PlanIsland({ main, chat });
+// Settings → Rules (settings-rules.js): words become rules with the chat's model; trying one reads the chats.
+new RulesSettings({ root: document.querySelector('#settings-rules'), chat: () => chat, settings });
 // The agent's helpers, beside the plan (helper-island.js). The quick chat's window has none.
 if (MAIN_WINDOW) helperIsland = new HelperIsland({ main, chat, plan: planIsland });
+// A widget's timer has run out (blocks.js): the sound of notifications while its chat is on screen, the system's
+// notification when it is not.
+window.addEventListener('block-ring', event => {
+  const d = event.detail;
+  d.handled = true;
+  if (!d.chat || Notify.looking().includes(d.chat)) Notify.play();
+  else Notify.replied(d.chat, d.label || I18n.t('widget.done'), I18n.t('widget.done')).catch(() => Notify.play());
+});
 // The chats' rows show the last message of each: older chats have it worked out once, a while after the start.
 if (MAIN_WINDOW) library.ready.then(() => setTimeout(() => chat.fillPreviews().catch(() => {}), 4000));
 // A new version of the app, at the top right beside the globe (desktop/update.js); the plan's island keeps clear of it.
@@ -106,6 +118,8 @@ const lockCard = new LockCard({ chat, library, scroller: document.querySelector(
 new WelcomeGhost({ main, root: document.querySelector('.welcome'), input: composerInput });
 // Someone who has just installed the app is shown what it does, once, after the opening (welcome-tour.js).
 if (MAIN_WINDOW) WelcomeTour.start({ library, onDone: () => composerInput.focus({ preventScroll: true }) });
+// After an update, what the new version brings, once (whats-new.js).
+if (MAIN_WINDOW) WhatsNew.start({ library, onDone: () => composerInput.focus({ preventScroll: true }) });
 folderPill = new FolderPill({ button: document.querySelector('.composer-folder'), library, chat });
 chatList = new ChatList({
   root: document.querySelector('.chats'),
@@ -127,10 +141,26 @@ chatList = new ChatList({
   onNewRoutine: MAIN_WINDOW && Routines.available ? head => routineMaker?.open({ anchor: head }) : null,
   // The Skills row above the routines opens the search for skills alone.
   onSkills: MAIN_WINDOW && Skills.available ? () => spotlight.showSkills() : null,
+  // The Calendar row under it opens the calendar's page in the chat's place, and closes it (calendar.js).
+  onCalendar: MAIN_WINDOW && window.CalendarStore?.available ? () => calendarPage?.toggle() : null,
   // A fork of the whole chat, from its row's menu (chat.js).
   onFork: MAIN_WINDOW ? id => chat.forkChat(id) : null,
   onSplit: MAIN_WINDOW ? id => splitView?.open(id) : null,
 });
+// The calendar (calendar.js): its page lies over the chat; opening a chat or starting a new one puts it away.
+let calendarPage = null;
+if (MAIN_WINDOW && window.CalendarStore?.available) {
+  calendarPage = new CalendarPage({ main, list: chatList });
+  for (const name of ['open', 'newChat']) {
+    const was = chat[name].bind(chat);
+    chat[name] = (...args) => { calendarPage.close(); return was(...args); };
+  }
+  // A pill of the agent's in the chat (calendar-agent.js) opens the calendar on its entry.
+  thread.addEventListener('click', event => {
+    const pill = event.target.closest('.thread-note-pill')?.closest('.thread-note.is-calendar-pill');
+    if (pill) calendarPage.open({ at: { id: pill.dataset.calendar, key: pill.dataset.key || '' } });
+  });
+}
 document.querySelector('.titlebar-name').innerHTML = `${Glyphs.ghost}<span>OpenGhost</span>`;
 const modeButton = document.querySelector('.composer-mode');
 const browserToggle = document.querySelector('.browser-toggle');
@@ -186,6 +216,7 @@ new SelectionMenu({
     syncComposer();
   },
   onMini: text => {
+    if (workspaceMode?.isChat) return;
     const source = splitView?.currentChat || chat;
     if (source.active?.record) MiniChat.open({ settings: source.settings, source, library, quote: text });
   },
@@ -219,6 +250,8 @@ effortSlider = new EffortSlider({
   chat,
 });
 effortSlider.lock(chat.busy);
+// How far the chat saves (economy.js): the arc the button in the composer opens to.
+economyArc = new EconomyArc({ button: document.querySelector('.main .composer-economy'), stage: document.querySelector('.economy-stage'), chat, settings });
 notepad = new Notepad({ chat, thread, button: notesToggle });
 if (MAIN_WINDOW && Routines.available) {
   routinePanel = new RoutinePanel({ chat, settings, button: document.querySelector('.routines-pill') });
@@ -238,7 +271,8 @@ if (MAIN_WINDOW && Routines.available) {
 // A routine set up from the sidebar gets a chat of its own, with the model and effort picked for it: the chat stands in
 // the routines' group with the routine's pill as its first line, and opens.
 async function createRoutine({ text, rule, model, effort }) {
-  const record = library.create({ folder: null, text, attachments: [] });
+  const plain = !!workspaceMode?.isChat;
+  const record = library.create({ folder: null, text, attachments: [], kind: plain ? 'chat' : '' });
   library.update(record.id, { model, effort, routine: true });
   const { item } = await Routines.add({ text, rule, chat: record.id, own: true, effort, by: 'user' });
   if (!item) {
@@ -297,6 +331,40 @@ const spotlight = new Spotlight({ button: searchButton, anchor: main, library, c
 // Typing / in the message field lists the skills over it.
 new SkillPicker({ input: composerInput, text: composerText, anchor: composer, onPick: syncComposer });
 
+if (MAIN_WINDOW && window.WorkspaceMode) {
+  const switchEl = document.querySelector('.workspace-switch');
+  if (switchEl) {
+    workspaceMode = window.workspaceMode = new WorkspaceMode({
+      root: switchEl,
+      app,
+      main,
+      composer,
+      chat,
+      library,
+      chatList,
+      splitView,
+      spotlight,
+      onBeforeSwitch: (_prev, next) => {
+        if (splitView?.opened) splitView.close({ forget: false, animate: false });
+        spotlight?.close?.({ focus: false });
+        routinePanel?.close({ instant: true });
+        routineMaker?.close({ instant: true });
+        if (next === 'chat') {
+          browserPanel?.setOpen(false);
+          splitView?.pane?.browser?.setOpen(false);
+          for (const mini of MiniChat.all()) mini.close();
+          window.modePicker?.dock?.close();
+        }
+      },
+      onAfterSwitch: (_prev, next) => {
+        if (browserToggle && browserPanel) browserToggle.hidden = next === 'chat';
+        syncAll();
+        if (!settings.dialog.open) composerInput.focus({ preventScroll: true });
+      },
+    });
+  }
+}
+
 document.addEventListener('keydown', (event) => {
   if (event.code !== 'KeyK' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
   if (document.querySelector('dialog[open]')) return;
@@ -320,15 +388,15 @@ function syncComposer() {
   composerActions.classList.toggle('is-suggesting', suggesting);
   // The likely next message waits in the empty field as grey words (predictions.js). Words in the field hide it, and it
   // is back once they are wiped out; it goes for good when a message is sent (Chat.send).
-  const predicted = empty ? chat.prediction : '';
-  if (predicted !== composerField.dataset.predicted) {
+  const predicted = empty ? chat.prediction : '', idleText = I18n.t(chat.isPlainChat?.() ? 'composer.chat.placeholder' : 'composer.placeholder');
+  if (predicted !== composerField.dataset.predicted || (!predicted && composerPlaceholder.textContent !== idleText)) {
     composerField.dataset.predicted = predicted;
     composerField.classList.toggle('is-predicted', !!predicted);
     if (predicted) {
       composerPlaceholder.innerHTML = '<span class="composer-guess"></span><kbd class="composer-key">Tab</kbd>';
       composerPlaceholder.firstChild.textContent = predicted;
-    } else composerPlaceholder.textContent = I18n.t('composer.placeholder');
-    composerInput.setAttribute('aria-placeholder', predicted || I18n.t('composer.placeholder'));
+    } else composerPlaceholder.textContent = idleText;
+    composerInput.setAttribute('aria-placeholder', predicted || idleText);
   }
   composerField.classList.toggle('has-value', composerInput.value !== '');
 }
@@ -340,11 +408,15 @@ function syncComposer() {
 
 // Writes down what the field holds now for the chat it belongs to. A chat not started yet has no place of its own, so its
 // words are kept apart, and moved once it is.
+function draftKey(conv) {
+  return conv.record ? conv.id : (conv.kind === 'chat' ? 'new-chat' : 'new');
+}
+
 function keepUnsent() {
   clearTimeout(unsentTimer);
   const conv = written;
   if (!conv) return;
-  const key = conv.record ? conv.id : 'new';
+  const key = draftKey(conv);
   if (conv.keptAs && conv.keptAs !== key) library.saveDraft(conv.keptAs, '');
   conv.keptAs = key;
   library.saveDraft(key, composerText.text());
@@ -372,7 +444,7 @@ function bringOut() {
   if (!want) return;
   const focused = document.activeElement, kept = want.unsent;
   want.unsent = null;
-  want.keptAs = want.record ? want.id : 'new';
+  want.keptAs = draftKey(want);
   if (kept) attachments.give(kept.files);
   const place = text => {
     if (written !== want || composerText.text().trim()) return;
@@ -396,7 +468,7 @@ function syncAll() {
   chat.syncForks();
   // The skills of the chat on screen: its project may have skills of its own.
   const focused = splitView?.currentChat || chat;
-  const folder = focused.active?.record ? focused.cwd(focused.active) : '';
+  const folder = !focused.isPlainChat?.() && focused.active?.record ? focused.cwd(focused.active) : '';
   if (folder !== Skills.folder) { Skills.folder = folder; if (folder) Skills.refresh(folder); }
   folderPill.sync();
   splitView?.remember();
@@ -409,6 +481,7 @@ function syncAll() {
   settings.show(chat.model);
   effortSlider?.follow();
   modelStage?.sync();
+  economyArc?.sync();
   effortSlider?.lock(chat.busy);
   notepad?.sync();
   routinePanel?.sync();
@@ -418,13 +491,14 @@ function syncAll() {
   splitView?.sync();
   ModePicker.sync();
   MiniChat.check();
+  workspaceMode?.sync();
 }
 
 // The ghost at the top of the chat: there while this chat's mini chat is out of sight with its agent at work or its
 // answer ready, and says which.
 MiniChat.onSignal = () => {
   splitView?.pane?.signalMini();
-  const state = chat.active ? MiniChat.state(chat.active) : '';
+  const state = workspaceMode?.isChat ? '' : (chat.active ? MiniChat.state(chat.active) : '');
   miniToggle.hidden = !state;
   if (!state) return;
   miniToggle.dataset.state = state;
@@ -496,18 +570,20 @@ if (!window.openghost?.quick) {
   Notify.watch(() => [chat.activeId && `chat:${chat.activeId}`, ...[...MiniChat.visible].filter(mini => mini.open).map(mini => `mini:${mini.origin.id}`)]);
   window.openghost?.notify?.onOpen(async key => {
     const kind = key.slice(0, key.indexOf(':')), id = key.slice(key.indexOf(':') + 1);
-    if (!library.chat(id)) return;
+    const record = library.chat(id);
+    if (!record) return;
     if (settings.dialog.open) settings.dialog.close();
+    workspaceMode?.followRecord(record);
     await chat.open(id);
     const source = splitView?.viewOfId(id) || chat;
-    if (kind === 'mini' && source.activeId === id) MiniChat.open({ settings: source.settings, source, library });
+    if (kind === 'mini' && !workspaceMode?.isChat && source.activeId === id) MiniChat.open({ settings: source.settings, source, library });
     Notify.look();
   });
 }
 
 // The language can't change while an agent, or a helper of one, is at work in this window: the page is read anew for it.
 LanguageSettings.busy = () => [chat, ...MiniChat.all().map(mini => mini.chat)]
-  .some(one => one && [...one.conversations.values()].some(conv => conv.turn || window.Helpers?.working(conv).length));
+  .some(one => one && [...one.conversations.values()].some(conv => conv.turn || window.Helpers?.working(conv).length || one.jobsRunning(conv)));
 // While an agent works here, the window is not slowed down out of sight (desktop/main.js).
 if (!window.openghost?.quick && window.openghost?.working) {
   let working = false;
@@ -523,5 +599,13 @@ try {
     sessionStorage.removeItem('openghost.reopen');
     settings.open();
     settings.page(page, true);
+    // The page stands as it was left, not coming in: its openings (the settings', the welcome's) end at once. On screen
+    // with its fonts, the picture of the window as it was may dissolve into it (desktop/lang-veil.js).
+    const still = () => document.getAnimations().forEach(one => {
+      try { if (one.effect?.getComputedTiming().endTime !== Infinity) one.finish(); } catch {}
+    });
+    still();
+    Promise.race([document.fonts?.ready, new Promise(done => setTimeout(done, 600))])
+      .then(() => requestAnimationFrame(() => { still(); requestAnimationFrame(() => requestAnimationFrame(() => { still(); window.openghost?.lang?.shown?.(); })); }));
   }
 } catch {}

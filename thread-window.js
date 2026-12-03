@@ -18,12 +18,13 @@
 const NEAR = '100% 0px';
 const watched = new WeakMap();
 const followers = new WeakMap();
+const listOwners = new WeakMap();
 
 function watch(thread) {
  if (watched.has(thread)) return;
  // The page's own holding of the place would move the chat a second time.
  thread.style.overflowAnchor = 'none';
- const lists = new WeakSet();
+ const lists = new WeakMap();
  const now = () => thread.querySelector('.thread-list:not(.is-parked)');
  const far = (el, on, height) => {
   if (on === el.classList.contains('is-far')) return;
@@ -52,14 +53,16 @@ function watch(thread) {
   const was = held;
   if (was?.el.isConnected && was.list === now() && !was.list.classList.contains('is-settling')) {
    if (was.end) { if (!followers.get(thread)?.() && thread.scrollHeight - thread.scrollTop - thread.clientHeight >= 1) thread.scrollTop = thread.scrollHeight; }
-   else { const shift = depth(was.el) - was.depth; if (Math.abs(shift) > 0.5) thread.scrollTop += shift; }
+   // A chat going after a reply being written out is on its way to the end, a little behind it: no place is held
+   // then. Put back up by what changed above, it would take that for the user scrolling up and stop following.
+   else if (!followers.get(thread)?.()) { const shift = depth(was.el) - was.depth; if (Math.abs(shift) > 0.5) thread.scrollTop += shift; }
   }
   note();
  };
  // Scrolled by hand or by the chat, the place is the new one; only what moved under it since is put right first.
  thread.addEventListener('scroll', () => {
   const was = held;
-  if (was?.el.isConnected && was.list === now() && !was.end && !was.list.classList.contains('is-settling')) {
+  if (was?.el.isConnected && was.list === now() && !was.end && !was.list.classList.contains('is-settling') && !followers.get(thread)?.()) {
    const shift = depth(was.el) - was.depth;
    if (Math.abs(shift) > 0.5) thread.scrollTop += shift;
   }
@@ -87,9 +90,8 @@ function watch(thread) {
  const again = el => { sight.unobserve(el); sight.observe(el); };
  const take = list => {
   if (lists.has(list)) return;
-  lists.add(list);
   for (const el of list.children) { sight.observe(el); sizes.observe(el); }
-  new MutationObserver(records => {
+  const observer = new MutationObserver(records => {
    for (const record of records) {
     // The list has found its heights, or has come back on screen: every message is looked at anew.
     if (record.type === 'attributes') { if (!list.matches('.is-settling, .is-parked')) { for (const el of list.children) again(el); note(); } continue; }
@@ -102,11 +104,24 @@ function watch(thread) {
     }
     for (const node of record.removedNodes) if (node.nodeType === 1) { sight.unobserve(node); sizes.unobserve(node); far(node, false, 0); }
    }
-  }).observe(list, { childList: true, attributes: true, attributeFilter: ['class'] });
+  });
+  observer.observe(list, { childList: true, attributes: true, attributeFilter: ['class'] });
+  lists.set(list, observer);
+  listOwners.set(list, drop);
+ };
+ const drop = list => {
+  const observer = lists.get(list);
+  if (observer) { observer.disconnect(); lists.delete(list); }
+  listOwners.delete(list);
+  for (const el of list.children) { sight.unobserve(el); sizes.unobserve(el); far(el, false, 0); }
+  if (held?.list === list) held = null;
  };
  for (const list of thread.querySelectorAll('.thread-list')) take(list);
  new MutationObserver(records => {
-  for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1 && node.matches('.thread-list')) take(node);
+  for (const record of records) {
+   for (const node of record.addedNodes) if (node.nodeType === 1 && node.matches('.thread-list')) take(node);
+   for (const node of record.removedNodes) if (node.nodeType === 1 && node.matches('.thread-list')) drop(node);
+  }
  }).observe(thread, { childList: true });
  watched.set(thread, { note, end: () => !!held?.end });
 }
@@ -127,5 +142,5 @@ function atEnd(thread) {
  return watched.get(thread)?.end();
 }
 
-window.ThreadWindow = { watch, rest, follow, atEnd, has: thread => watched.has(thread) };
+window.ThreadWindow = { watch, rest, follow, atEnd, drop: list => listOwners.get(list)?.(list), has: thread => watched.has(thread) };
 })();

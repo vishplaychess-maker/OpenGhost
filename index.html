@@ -9,6 +9,13 @@
   <title>OpenGhost</title>
   <link rel="icon" href="desktop/icon.png">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="blocks.css">
+  <link rel="stylesheet" href="blocks-pitch.css">
+  <link rel="stylesheet" href="blocks-code.css">
+  <link rel="stylesheet" href="blocks-text.css">
+  <link rel="stylesheet" href="settings-rules.css">
+  <link rel="stylesheet" href="calendar.css">
+  <link rel="stylesheet" href="chat-mode.css">
   <script src="desktop.js"></script>
   <script src="theme.js"></script>
   <script src="look.js"></script>
@@ -21,6 +28,7 @@
         <div class="sidebar-search">
           <search-button class="sidebar-search-button" aria-keyshortcuts="Control+K Meta+K"></search-button>
         </div>
+        <div class="workspace-switch" hidden></div>
         <add-button class="sidebar-new-chat" label="New chat" data-i18n-attr="label:chat.new"></add-button>
       </div>
       <nav class="chats" aria-label="Chats" data-i18n-attr="aria-label:chats.label">
@@ -69,7 +77,10 @@
         <div class="composer-toolbar">
           <div class="composer-tools">
             <add-button class="composer-add" label="Add photos, videos and files" data-i18n-attr="label:attach.add"></add-button>
-            <button type="button" class="composer-mode" aria-haspopup="menu" aria-expanded="false" hidden></button>
+            <div class="composer-pair glass-lens">
+              <button type="button" class="composer-mode" aria-haspopup="menu" aria-expanded="false" hidden></button>
+              <economy-button class="composer-economy"></economy-button>
+            </div>
           </div>
           <div class="composer-actions">
             <button type="button" class="composer-profile" hidden><span class="profile-name"></span></button>
@@ -90,6 +101,8 @@
   </div>
 
   <div class="model-stage" popover="manual" role="dialog" aria-label="Model" data-i18n-attr="aria-label:model"></div>
+
+  <div class="economy-stage" popover="manual" role="dialog" aria-label="Economy" data-i18n-attr="aria-label:economy"></div>
 
   <div class="note-panel" popover="auto" role="dialog" aria-labelledby="note-title">
     <div class="note-head">
@@ -124,6 +137,10 @@
           <svg class="settings-tab-icon is-memory" viewBox="30 30 60 60" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="memo-leaf" d="M42 37h36v46l-18-13.5L42 83z"/><path class="memo-line" d="M52 51h16"/></svg>
           <span data-i18n="settings.memory">Memory</span>
         </button>
+        <button type="button" class="settings-tab" role="tab" data-page="rules" aria-controls="settings-rules" aria-selected="false" tabindex="-1">
+          <svg class="settings-tab-icon is-rule" viewBox="26.6 30 60 60" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="43" cy="60" r="7"/><path d="M50 60h28"/><path class="rule-head" d="M69 51l9 9-9 9"/></svg>
+          <span data-i18n="settings.rules">Rules</span>
+        </button>
         <button type="button" class="settings-tab" role="tab" data-page="providers" aria-controls="settings-providers" aria-selected="false" tabindex="-1">
           <svg class="settings-tab-icon is-plug" viewBox="30 30 60 60" fill="none" stroke="currentColor" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g class="plug"><path d="M52 36v10M68 36v10"/><path d="M44 46h32v7a15 15 0 0 1-15 15h-2a15 15 0 0 1-15-15z"/></g><path d="M60 68v8a6 6 0 0 1-6 6h-4"/></svg>
           <span data-i18n="settings.providers">Providers</span>
@@ -155,6 +172,7 @@
       <div class="settings-panel" id="settings-composer" role="tabpanel" data-page="composer" aria-labelledby="settings-page-title" hidden></div>
       <div class="settings-panel" id="settings-notifications" role="tabpanel" data-page="notifications" aria-labelledby="settings-page-title" hidden></div>
       <div class="settings-panel" id="settings-memory" role="tabpanel" data-page="memory" aria-labelledby="settings-page-title" hidden></div>
+      <div class="settings-panel rules-panel" id="settings-rules" role="tabpanel" data-page="rules" aria-labelledby="settings-page-title" hidden></div>
       <div class="settings-panel" id="settings-providers" role="tabpanel" data-page="providers" aria-labelledby="settings-page-title" hidden>
         <p class="settings-lead" data-i18n="settings.lead">Connect the services whose models OpenGhost can use. Keys and sign-ins stay on this computer.</p>
         <div class="settings-providers"></div>
@@ -205,7 +223,9 @@
 
   <script src="i18n-it.js"></script>
   <script src="i18n-fr.js"></script>
+  <script src="i18n-pt.js"></script>
   <script src="i18n-ru.js"></script>
+  <script src="i18n-zh.js"></script>
   <script src="i18n.js"></script>
   <script src="liquid-glass.js"></script>
   <script src="icon-button.js"></script>
@@ -220,9 +240,12 @@
   <script src="close-button.js"></script>
   <script src="clear-button.js"></script>
   <script src="effort-button.js"></script>
+  <script src="economy-button.js"></script>
   <script src="ghost-thinking.js"></script>
   <script src="welcome-ghost.js"></script>
   <script src="welcome-tour.js"></script>
+  <script src="change-icons.js"></script>
+  <script src="whats-new.js"></script>
   <script src="scrollbar.js"></script>
   <script src="smooth-height.js"></script>
   <script src="composer-space.js"></script>
@@ -242,6 +265,11 @@
   <script src="highlight.js"></script>
   <script src="markdown.js"></script>
   <script src="diagram.js"></script>
+  <script src="blocks.js"></script>
+  <script src="blocks-pitch.js"></script>
+  <script src="blocks-code.js"></script>
+  <script src="blocks-text.js"></script>
+  <script src="diagram-books.js"></script>
   <script src="diagram-stage.js"></script>
   <script src="stream-view.js"></script>
   <script src="row-glide.js"></script>
@@ -253,6 +281,7 @@
   <script src="media-embed.js"></script>
   <script src="glass-ground.js"></script>
   <script src="model-profiles.js"></script>
+  <script src="provider-marks.js"></script>
   <script src="settings.js"></script>
   <script src="settings-language.js"></script>
   <script src="settings-general.js"></script>
@@ -268,12 +297,14 @@
   <script src="chat-store.js"></script>
   <script src="backdrops.js"></script>
   <script src="usage.js"></script>
+  <script src="economy.js"></script>
   <script src="settings-usage.js"></script>
   <script src="usage-peek.js"></script>
   <script src="mobile-access.js"></script>
   <script src="user-context.js"></script>
   <script src="memory.js"></script>
   <script src="settings-memory.js"></script>
+  <script src="settings-rules.js"></script>
   <script src="predictions.js"></script>
   <script src="fact-keeper.js"></script>
   <script src="settings-composer.js"></script>
@@ -293,6 +324,7 @@
   <script src="plan-proof.js"></script>
   <script src="chat-preview.js"></script>
   <script src="message-dates.js"></script>
+  <script src="rules.js"></script>
   <script src="chat.js"></script>
   <script src="helpers.js"></script>
   <script src="row-menu.js"></script>
@@ -312,6 +344,7 @@
   <script src="add-menu.js"></script>
   <script src="model-stage.js"></script>
   <script src="profile-button.js"></script>
+  <script src="economy-arc.js"></script>
   <script src="selection-focus.js"></script>
   <script src="selection-menu.js"></script>
   <script src="edit-menu.js"></script>
@@ -323,6 +356,14 @@
   <script src="split-view.js"></script>
   <script src="node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js"></script>
   <script src="chart-view.js"></script>
+  <script src="calendar-core.js"></script>
+  <script src="calendar-words.js"></script>
+  <script src="calendar-ics.js"></script>
+  <script src="calendar-store.js"></script>
+  <script src="calendar.js"></script>
+  <script src="calendar-hand.js"></script>
+  <script src="calendar-agent.js"></script>
+  <script src="workspace-mode.js"></script>
   <script src="script.js"></script>
   <script src="telegram-agent.js"></script>
   <script src="whatsapp-agent.js"></script>
