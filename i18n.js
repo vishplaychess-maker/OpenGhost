@@ -780,7 +780,7 @@ const STRINGS = {
   'settings.wusrouter.note': 'New provider, use with care: the service does not say who runs it or what it keeps, and some of its models have their safety filters taken off',
   'settings.coarena.key': 'Coarena API Key',
   'settings.coarena.hint': 'YC-backed platform offering $5 of free daily usage for computer-use AI models. Get your key at',
-  'settings.coarena.note': 'A benchmarking site (Coasty Systems, Inc.) that routes other makers\' models: the free part is a credit of $5 a day, its pages say nothing about what it keeps of a chat, and 30 calls a minute is the ceiling',
+  'settings.coarena.note': 'A benchmarking site (Coasty Systems, Inc.) that routes other makers\' models: the free part is a credit of $5 a day, its pages say nothing about what it keeps of a chat, and 30 calls a minute is the ceiling. Amazon Ergo 1.0 is listed with a 1,000,000-token window and a 131,072-token answer, advertised free up to $1 a day with no card; the live catalogue still gives it a non-zero price, so the picker does not mark it FREE. Coarena ranks it first among US open-weights on DeepSWE (74.2%), but independent long-agentic-coding tests put it behind Claude Sonnet 5.5',
   'settings.nararouter.key': 'NaraRouter API Key',
   'settings.nararouter.hint': 'Free daily token quota across 50+ models; no credit card required. Prices are in credits (1 = Rp1), and only a few models cost nothing. Get your key at',
   'settings.nararouter.note': 'An Indonesian gateway (byNara) that resells other makers\' models: the daily quota is kept per model class, so one class can run out while the rest keep working, and its pages do not say who runs it or what it keeps of a chat',
