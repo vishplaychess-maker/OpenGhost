@@ -12,6 +12,14 @@ bridge?.onEvent(data => listeners.get(data.id)?.(data));
 // as GPT-6 Luna did), the chat's private record once full (about 12,000) and the app's notes (tests/model-window.cjs). Above it the work needs room of its own (economy.js, ROOM),
 // and a chat is summarized at 90% of its window. A model with less would summarize every few steps and forget its
 // work: it is not offered at all (settings.js), as the agent's work matters more than the number of models.
+//
+// Audited 2026-12-04, when the merge that brought this formula in (over the plain 16,000 the app had before) was asked
+// whether it costs free models: it does not. Every catalogue readable without a key was read with the engines' own
+// readers — CanTrust (6 free, 262,144 and up), SandBase (1 free, 1,048,576), OpenRouter (15 free, 200,000 and up) and
+// Groq's own list (131,072) — and not one free model has a window under this floor; the 30 OpenRouter models below it
+// are all paid, which is what the filter is for. A window nobody states is never counted against a model
+// (settings.js, collect), so a free one that tells its window to no one still shows, and a catalogue behind a key
+// names its cramped models under that provider's own field in Settings (settings.window.small).
 const AGENT = 48000, ROOM = 48000;
 const NEED = Math.ceil((AGENT + ROOM) / 0.9 / 1000) * 1000;
 const NAMES = { deepseek: 'DeepSeek', openai: 'OpenAI', chatgpt: 'ChatGPT', grok: 'Grok', anthropic: 'Anthropic', openrouter: 'OpenRouter', 'opencode-go': 'OpenCode Go', opencode: 'OpenCode', copilot: 'GitHub Copilot', nvidia: 'NVIDIA', gemini: 'Gemini', venice: 'Venice', iteracompute: 'IteraCompute', zro: 'Zro', infron: 'Infron', tokenharbor: 'Token Harbor', yeta: 'Yeta', wusrouter: 'WusRouter', coarena: 'Coarena', nararouter: 'NaraRouter', crowllm: 'CrowLLM', refuseless: 'Refuseless', '100milionseek': '100milionseek', modeluxai: 'ModelUXAI', cantrust: 'CanTrust', sandbase: 'SandBase', groq: 'Groq', local: 'Local', custom: 'Custom API' };
