@@ -53,7 +53,7 @@ const LIFTED = { below: 140, margin: 24 };
 const FIT = 0.62;
 // Many models turn the list into a drum: rows away from its middle drift right, tilt and shrink a little.
 const DRUM = { reach: 320, shift: 34, tilt: 3.2, shrink: 0.07 };
-const GROUPS = { chatgpt: 'ChatGPT', openai: 'OpenAI API', grok: 'Grok', iteracompute: 'IteraCompute', zro: 'Zro', infron: 'Infron', tokenharbor: 'Token Harbor', yeta: 'Yeta', wusrouter: 'WusRouter', coarena: 'Coarena', nararouter: 'NaraRouter', crowllm: 'CrowLLM', refuseless: 'Refuseless', '100milionseek': '100milionseek', modeluxai: 'ModelUXAI', cantrust: 'CanTrust', sandbase: 'SandBase', anthropic: 'Anthropic', deepseek: 'DeepSeek', openrouter: 'OpenRouter', 'opencode-go': 'OpenCode Go', opencode: 'OpenCode', copilot: 'GitHub Copilot', nvidia: 'NVIDIA', gemini: 'Google Gemini', venice: 'Venice', local: 'Local', custom: 'Custom API' };
+const GROUPS = { chatgpt: 'ChatGPT', openai: 'OpenAI API', grok: 'Grok', iteracompute: 'IteraCompute', zro: 'Zro', infron: 'Infron', tokenharbor: 'Token Harbor', yeta: 'Yeta', wusrouter: 'WusRouter', coarena: 'Coarena', nararouter: 'NaraRouter', crowllm: 'CrowLLM', refuseless: 'Refuseless', '100milionseek': '100milionseek', modeluxai: 'ModelUXAI', cantrust: 'CanTrust', sandbase: 'SandBase', groq: 'Groq', anthropic: 'Anthropic', deepseek: 'DeepSeek', openrouter: 'OpenRouter', 'opencode-go': 'OpenCode Go', opencode: 'OpenCode', copilot: 'GitHub Copilot', nvidia: 'NVIDIA', gemini: 'Google Gemini', venice: 'Venice', local: 'Local', custom: 'Custom API' };
 // A provider with many models of many companies shows the companies, and a company opens into its models on a press:
 // from how many models on, how its models come out (the nearest first, a step apart, only as many as can be seen), and
 // how long the list takes to settle after a company opens or shuts.
@@ -744,7 +744,10 @@ class ModelStage {
 
  // A short hop from one model to another before the stage closes, so the choice is seen being made.
  hop(row) {
-  const from = this.flyer?.isConnected ? this.flyer.querySelector('svg') : this.marked.querySelector('.model-mark svg');
+  const from = this.flyer?.isConnected ? this.flyer.querySelector('svg') : this.marked?.querySelector('.model-mark svg');
+  // Nothing stands over a row when the choice is made under a pill that does not hold the chat's model — the glyph
+  // never came to rest here — so there is nothing to hop from, and it simply comes to rest on the row chosen.
+  if (!from) { this.mark(row); return Promise.resolve(); }
   const start = center(from.getBoundingClientRect()), turn = ModelGlyph.turnOf(from);
   const mark = this.mark(row, true), timing = { duration: HOP.duration, easing: EASE.motion };
   const flyer = this.makeFlyer(mark.getBoundingClientRect().width, turn, timing);

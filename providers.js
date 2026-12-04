@@ -14,10 +14,10 @@ bridge?.onEvent(data => listeners.get(data.id)?.(data));
 // work: it is not offered at all (settings.js), as the agent's work matters more than the number of models.
 const AGENT = 48000, ROOM = 48000;
 const NEED = Math.ceil((AGENT + ROOM) / 0.9 / 1000) * 1000;
-const NAMES = { deepseek: 'DeepSeek', openai: 'OpenAI', chatgpt: 'ChatGPT', grok: 'Grok', anthropic: 'Anthropic', openrouter: 'OpenRouter', 'opencode-go': 'OpenCode Go', opencode: 'OpenCode', copilot: 'GitHub Copilot', nvidia: 'NVIDIA', gemini: 'Gemini', venice: 'Venice', iteracompute: 'IteraCompute', zro: 'Zro', infron: 'Infron', tokenharbor: 'Token Harbor', yeta: 'Yeta', wusrouter: 'WusRouter', coarena: 'Coarena', nararouter: 'NaraRouter', crowllm: 'CrowLLM', refuseless: 'Refuseless', '100milionseek': '100milionseek', modeluxai: 'ModelUXAI', cantrust: 'CanTrust', sandbase: 'SandBase', local: 'Local', custom: 'Custom API' };
+const NAMES = { deepseek: 'DeepSeek', openai: 'OpenAI', chatgpt: 'ChatGPT', grok: 'Grok', anthropic: 'Anthropic', openrouter: 'OpenRouter', 'opencode-go': 'OpenCode Go', opencode: 'OpenCode', copilot: 'GitHub Copilot', nvidia: 'NVIDIA', gemini: 'Gemini', venice: 'Venice', iteracompute: 'IteraCompute', zro: 'Zro', infron: 'Infron', tokenharbor: 'Token Harbor', yeta: 'Yeta', wusrouter: 'WusRouter', coarena: 'Coarena', nararouter: 'NaraRouter', crowllm: 'CrowLLM', refuseless: 'Refuseless', '100milionseek': '100milionseek', modeluxai: 'ModelUXAI', cantrust: 'CanTrust', sandbase: 'SandBase', groq: 'Groq', local: 'Local', custom: 'Custom API' };
 // The providers whose engine can carry a temperature: each engine exports the same word, and the test beside this file
 // checks the two lists agree, so an engine cannot quietly promise it here and drop it there, or the reverse.
-const TEMPERATURE = new Set(['openai', 'anthropic', 'deepseek', 'gemini', 'openrouter', 'nvidia', 'venice', 'iteracompute', 'zro', 'infron', 'tokenharbor', 'yeta', 'wusrouter', 'coarena', 'nararouter', 'crowllm', 'refuseless']);
+const TEMPERATURE = new Set(['openai', 'anthropic', 'deepseek', 'gemini', 'openrouter', 'nvidia', 'venice', 'iteracompute', 'zro', 'infron', 'tokenharbor', 'yeta', 'wusrouter', 'coarena', 'nararouter', 'crowllm', 'refuseless', 'groq']);
 
 class ProviderError extends Error {
  constructor(message, status = 0, code = '') {
