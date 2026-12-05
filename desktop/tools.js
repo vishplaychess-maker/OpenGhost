@@ -705,5 +705,5 @@ async function release(dir) {
  return fs.promises.rmdir(dir).then(() => true, () => false);
 }
 
-module.exports = { runTool, authorize, logLine, cancel, cancelAll, environment, guide, release, mark, changed, changes, ports,
+module.exports = { runTool, authorize, logLine, cancel, cancelAll, environment, guide, release, mark, changed, changes, ports, fetchPage: fetchUrl,
  get CHATS() { return CHATS; }, setChats, chatsTo, CHATS, pageRequest };

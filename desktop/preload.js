@@ -2,6 +2,16 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+// The MCP tools the main process last offered. Kept in this side of the bridge so the page can read them while it builds
+// a request, rather than waiting on the main process each time (chat.js asks for the schemas on every step).
+let mcpTools = [];
+const mcpWatch = new Set();
+try { mcpTools = ipcRenderer.sendSync('mcp:tools') || []; } catch {}
+ipcRenderer.on('mcp:changed', (event, tools) => {
+ mcpTools = Array.isArray(tools) ? tools : [];
+ for (const callback of mcpWatch) { try { callback(mcpTools); } catch {} }
+});
+
 contextBridge.exposeInMainWorld('openghost', {
  desktop: true,
  platform: process.platform,
@@ -231,6 +241,21 @@ contextBridge.exposeInMainWorld('openghost', {
  edit: action => ipcRenderer.invoke('edit:do', action),
  // A word about what the agent did, kept in the app's own folder: an answer moving to another model writes one line.
  log: row => ipcRenderer.send('app:log', row),
+ mcp: {
+  list: () => ipcRenderer.invoke('mcp:list'),
+  // The snapshot behind this answer changes when a server comes up, goes away or has its tools turned on or off.
+  tools: () => mcpTools,
+  add: input => ipcRenderer.invoke('mcp:add', input),
+  update: (id, changes) => ipcRenderer.invoke('mcp:update', id, changes),
+  remove: id => ipcRenderer.invoke('mcp:remove', id),
+  builtin: tools => ipcRenderer.invoke('mcp:builtin', tools),
+  reconnect: id => ipcRenderer.invoke('mcp:reconnect', id),
+  authorize: (name, args) => ipcRenderer.invoke('mcp:authorize', name, args),
+  call: (id, name, args, ticket) => ipcRenderer.invoke('mcp:call', id, name, args, ticket),
+  cancel: id => ipcRenderer.invoke('mcp:cancel', id),
+  resource: (serverId, uri) => ipcRenderer.invoke('mcp:read-resource', serverId, uri),
+  onChange: callback => { mcpWatch.add(callback); },
+ },
  tools: {
   run: (id, name, args, cwd, ticket) => ipcRenderer.invoke('tool:run', id, name, args, cwd, ticket),
   authorize: (name, args) => ipcRenderer.invoke('tool:authorize', name, args),

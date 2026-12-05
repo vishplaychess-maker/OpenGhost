@@ -23,6 +23,45 @@ const automationOn = () => { try { return localStorage.getItem(AUTOMATION_KEY) =
 const desktopOn = () => { try { return localStorage.getItem(DESKTOP_KEY) === 'on'; } catch { return false; } };
 
 const bridge = window.openghost?.tools || null;
+// Model Context Protocol servers (desktop/mcp-client.js): other programs' tools, and the built-in file, web and database
+// ones. Every one of them is asked about on a card and takes the main process's one-use ticket, in every mode.
+const mcp = window.openghost?.mcp || null;
+const MCP = {
+ tool(name) {
+  if (!mcp || typeof name !== 'string' || !name.startsWith('mcp__')) return null;
+  try { return (mcp.tools() || []).find(item => item && item.name === name) || null; } catch { return null; }
+ },
+ // Any name in the MCP namespace belongs to this path, whether or not its server still answers: it never falls through
+ // to the app's own tools.
+ owns(name) { return !!mcp && typeof name === 'string' && name.startsWith('mcp__'); },
+ get schemas() {
+  if (!mcp) return [];
+  let tools = [];
+  try { tools = mcp.tools() || []; } catch { return []; }
+  return tools.filter(tool => tool && typeof tool.name === 'string' && tool.name.startsWith('mcp__') && tool.inputSchema && typeof tool.inputSchema === 'object')
+   .map(tool => {
+    const parameters = { ...tool.inputSchema };
+    delete parameters.$schema;
+    return { type: 'function', function: { name: tool.name, description: String(tool.description || `The ${tool.title || tool.name} MCP tool.`), parameters } };
+   });
+ },
+ effect(name) {
+  const tool = this.tool(name);
+  return tool && ['read', 'change', 'delete', 'online'].includes(tool.effect) ? tool.effect : 'run';
+ },
+ async run(name, args, { id, ticket } = {}) {
+  if (!mcp) return 'Error: MCP tools are only available in the desktop app';
+  const result = await mcp.call(id, name, args, ticket).catch(error => ({ error: error.message }));
+  if (!result || typeof result !== 'object') return 'Error: the MCP tool did not answer';
+  if (result.error) return `Error: ${result.error}`;
+  const text = typeof result.text === 'string' ? result.text : '';
+  return Array.isArray(result.images) && result.images.length ? { text, images: result.images } : text;
+ },
+ authorize(name, args) {
+  if (!mcp) return Promise.resolve({ error: 'MCP tools are not available in the desktop app' });
+  return mcp.authorize(name, args).catch(error => ({ error: error.message }));
+ },
+};
 
 // The agent's shell follows the computer: PowerShell on Windows, zsh on a Mac, bash on Linux.
 const SHELLS = {
@@ -925,6 +964,8 @@ function attachedFile(attached, cwd, path) {
 const pictureList = args => (Array.isArray(args?.pictures) ? args.pictures : []).filter(item => item && typeof item === 'object');
 
 function needsApproval(name, args, { mode, cwd, attached = [], apart = null, panel = null }) {
+ // Another program's tool is always the user's decision: no mode makes it silent.
+ if (MCP.owns(name)) return true;
  // What clicks and types on the computer is always the user's decision: no mode makes it silent.
  if (AUTOMATION_INPUT.has(name)) return true;
  // The same rule for the accessibility tree: what changes another program is asked, in every mode. Reading a program
@@ -1022,6 +1063,15 @@ function describe(name, args, cwd, apart = null, panel = null) {
  // A change to an entry of the user's own calendar (calendar-agent.js): what and when, as it stands now.
  if (name === 'calendar') return { kind: 'calendar', title: I18n.t(`approve.calendar.${args.action}`), effect: 'change', places: [], quote: `“${String(args.title || '')}” · ${String(args.when || '')}` };
  const purpose = typeof args.description === 'string' ? args.description.trim() : '';
+ // A tool of another program says which server and tool it is, what it does and, in full, what it is given.
+ if (MCP.owns(name)) {
+  const found = MCP.tool(name), parts = name.split('__');
+  return {
+   kind: 'command', title: purpose || I18n.t('approve.mcp'), effect: MCP.effect(name), badge: true, places: [],
+   quote: `${found?.server || parts[1] || 'MCP'} · ${found?.title || parts.slice(2).join(' ') || name}`,
+   code: JSON.stringify(args && typeof args === 'object' ? args : {}, null, 1), reveal: 'command',
+  };
+ }
  const file = { kind: 'file', label: String(args.path || '').split(/[\\/]/).filter(Boolean).pop() || String(args.path || ''), title: relative(cwd, args.path || '.') };
  const site = url => ({ kind: 'site', label: host(url), title: url });
  switch (name) {
@@ -1393,17 +1443,20 @@ let env = null;
  // The calendar's tool only where the app keeps a calendar (desktop/calendar.js).
  get schemas() {
   const quick = !!window.openghost?.quick, on = automationOn(), tree = desktopOn();
-  return SCHEMAS.filter(tool => {
+  const list = SCHEMAS.filter(tool => {
    const name = tool.function.name;
    if (name === 'calendar' && !window.openghost?.calendar) return false;
    if (DESKTOP.has(name)) return tree && !quick;
    if (!AUTOMATION.has(name)) return !(quick && name.startsWith('browser_'));
    return on && !quick;
   });
+  // The quick chat keeps no MCP tools: it is a small window, and a server's tools belong to a full chat's agent.
+  if (!quick) list.push(...MCP.schemas);
+  return list;
  },
  modes: MODES,
  needsApproval,
- needsTicket: name => AUTOMATION_INPUT.has(name) || DESKTOP_ACT.has(name),
+ needsTicket: name => AUTOMATION_INPUT.has(name) || DESKTOP_ACT.has(name) || MCP.owns(name),
  approvalRule,
  describe,
  browserTarget,
@@ -1433,6 +1486,7 @@ let env = null;
  // `apart`: the agent works in a browser tab of its own (a mini chat's). `ticket`: the one-use permission the main
  // process issued after the user allowed an input action on its card.
  async run(name, args, { id, cwd, apart = null, ticket = '', panel = null }) {
+  if (MCP.owns(name)) return MCP.run(name, args, { id, ticket });
   if (!bridge) return 'Error: tools are only available in the desktop app';
   if (AUTOMATION.has(name) && !automationOn()) return 'Error: Desktop automation is turned off in Settings → General.';
   if (DESKTOP.has(name) && !desktopOn()) return 'Error: Accessibility computer use is turned off in Settings → General.';
@@ -1444,6 +1498,7 @@ let env = null;
  },
  // The permission for one input action, asked for only after the user has allowed it on its card (chat.js).
  authorize(name, args) {
+  if (MCP.owns(name)) return MCP.authorize(name, args);
   if (!bridge?.authorize) return Promise.resolve({ error: 'Desktop automation is not available in the desktop app' });
   return bridge.authorize(name, args).catch(error => ({ error: error.message }));
  },

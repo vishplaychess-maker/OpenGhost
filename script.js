@@ -99,6 +99,8 @@ const chat = new Chat({
 if (MAIN_WINDOW) planIsland = new PlanIsland({ main, chat });
 // Settings → Rules (settings-rules.js): words become rules with the chat's model; trying one reads the chats.
 new RulesSettings({ root: document.querySelector('#settings-rules'), chat: () => chat, settings });
+// The MCP servers, and the built-in tools, with a switch for each.
+new McpSettings({ root: document.querySelector('#settings-mcp') });
 // The agent's helpers, beside the plan (helper-island.js). The quick chat's window has none.
 if (MAIN_WINDOW) helperIsland = new HelperIsland({ main, chat, plan: planIsland });
 // A widget's timer has run out (blocks.js): the sound of notifications while its chat is on screen, the system's

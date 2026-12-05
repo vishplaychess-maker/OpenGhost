@@ -25,6 +25,7 @@ const ChartData = require('./chart-data');
 const Update = require('./update');
 const Pictures = require('./pictures');
 const Rules = require('./rules');
+const MCP = require('./mcp-client');
 
 const APP_ID = 'com.openghost.app';
 const ROOT = path.join(__dirname, '..');
@@ -617,6 +618,9 @@ if (process.argv.includes('--create-shortcut')) {
   });
   Lang.load();
   Browser.setup();
+  // MCP servers (desktop/mcp-client.js): other programs' tools, and the built-in file, web and database ones. The
+  // bridge is in place before any window loads; connecting happens in the background, so a slow server holds nothing up.
+  MCP.setup({ fromApp, changed: tools => { for (const each of BrowserWindow.getAllWindows()) if (!each.isDestroyed()) each.webContents.send('mcp:changed', tools); } });
   Keys.load();
   Quick.setup({
    fromApp, glass: GLASS, look, external, showMain, zoom: display => Size.zoom(display), icon: ICON, trayIcon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : process.platform === 'darwin' ? 'trayTemplate.png' : 'icon.png'), stay: () => Routines.alive || Telegram.alive || WhatsApp.alive || Mobile.alive || Calendar.alive,
@@ -641,6 +645,7 @@ if (process.argv.includes('--create-shortcut')) {
   Telegram.stop();
   WhatsApp.stop();
   Mobile.stop();
+  MCP.stop();
   Tools.cancelAll();
   Proof.cancelAll();
   if (!writes.size) return;

@@ -1,0 +1,205 @@
+(() => {
+'use strict';
+
+// Settings → MCP Servers: other programs' tools offered to the agent through the Model Context Protocol, and the
+// built-in file, web and database ones (desktop/mcp-client.js). Everything the main process keeps is shown here: each
+// server's state, its tools with a switch of their own, and a form to add a local program or a remote address.
+// A server's own words are drawn as text, never as markup, and every call it is asked for still needs the user's yes.
+
+const escapeHtml = text => String(text ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const t = (key, params) => I18n.t(key, params);
+
+const STATUS = { connected: 'settings.mcp.status.connected', connecting: 'settings.mcp.status.connecting', error: 'settings.mcp.status.error', stopped: 'settings.mcp.status.stopped' };
+const TRANSPORT = { builtin: 'settings.mcp.transport.builtin', stdio: 'settings.mcp.transport.stdio', sse: 'settings.mcp.transport.sse', http: 'settings.mcp.transport.http' };
+
+class McpSettings {
+ constructor({ root } = {}) {
+  this.root = root;
+  this.bridge = window.openghost?.mcp || null;
+  this.view = null;
+  this.adding = false;
+  this.busy = new Map();
+  if (!this.root) return;
+  if (!this.bridge) {
+   this.root.innerHTML = `<p class="settings-hint">${escapeHtml(t('settings.mcp.unavailable'))}</p>`;
+   return;
+  }
+  this.root.innerHTML = `
+   <p class="settings-lead">${escapeHtml(t('settings.mcp.lead'))}</p>
+   <p class="settings-hint mcp-root"></p>
+   <section class="mcp-section">
+    <div class="mcp-section-head"><h3>${escapeHtml(t('settings.mcp.builtin'))}</h3><p>${escapeHtml(t('settings.mcp.builtinHint'))}</p></div>
+    <div class="mcp-list" data-builtin></div>
+   </section>
+   <section class="mcp-section">
+    <div class="mcp-section-head"><h3>${escapeHtml(t('settings.mcp.servers'))}</h3><p>${escapeHtml(t('settings.mcp.serversHint'))}</p></div>
+    <div class="mcp-list" data-servers></div>
+   </section>
+   <form class="mcp-add" data-add novalidate>
+    <div class="mcp-section-head"><h3>${escapeHtml(t('settings.mcp.add'))}</h3><p>${escapeHtml(t('settings.mcp.addHint'))}</p></div>
+    <div class="mcp-fields">
+     <label class="mcp-field"><span>${escapeHtml(t('settings.mcp.name'))}</span><input name="name" type="text" maxlength="60" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(t('settings.mcp.namePlaceholder'))}"></label>
+     <label class="mcp-field"><span>${escapeHtml(t('settings.mcp.transport'))}</span>
+      <select name="transport">
+       <option value="stdio">${escapeHtml(t('settings.mcp.transport.stdio'))}</option>
+       <option value="http">${escapeHtml(t('settings.mcp.transport.http'))}</option>
+       <option value="sse">${escapeHtml(t('settings.mcp.transport.sse'))}</option>
+      </select>
+     </label>
+     <label class="mcp-field mcp-command" data-for="stdio"><span>${escapeHtml(t('settings.mcp.command'))}</span><input name="command" type="text" autocomplete="off" spellcheck="false" placeholder="npx -y @modelcontextprotocol/server-filesystem D:\\experiment"></label>
+     <label class="mcp-field mcp-url" data-for="remote"><span>${escapeHtml(t('settings.mcp.url'))}</span><input name="url" type="url" autocomplete="off" spellcheck="false" placeholder="https://example.com/mcp"></label>
+    </div>
+    <div class="mcp-add-foot">
+     <button class="settings-button is-primary" type="submit">${escapeHtml(t('settings.mcp.connect'))}</button>
+     <p class="mcp-status" data-status role="status"></p>
+    </div>
+   </form>`;
+  // The address field gives way to the command field as the kind of connection changes.
+  this.form = this.root.querySelector('[data-add]');
+  this.form.addEventListener('change', event => { if (event.target.name === 'transport') this.paintForm(); });
+  this.form.addEventListener('submit', event => this.onSubmit(event));
+  this.root.addEventListener('click', event => this.onClick(event));
+  this.bridge.onChange?.(() => this.refresh());
+  this.paintForm();
+  this.refresh();
+ }
+
+ paintForm() {
+  if (!this.form) return;
+  const transport = this.form.elements.transport?.value || 'stdio';
+  for (const field of this.form.querySelectorAll('[data-for]')) field.hidden = field.dataset.for !== (transport === 'stdio' ? 'stdio' : 'remote');
+ }
+
+ async refresh() {
+  if (!this.bridge) return;
+  let view = null;
+  try { view = await this.bridge.list(); } catch {}
+  if (!view || !Array.isArray(view.servers)) return;
+  this.view = view;
+  this.paint();
+ }
+
+ paint() {
+  const view = this.view;
+  if (!view) return;
+  const builtin = view.servers.find(server => server.builtin);
+  const servers = view.servers.filter(server => !server.builtin);
+  const builtinHost = this.root.querySelector('[data-builtin]'), serverHost = this.root.querySelector('[data-servers]');
+  if (builtinHost) builtinHost.innerHTML = builtin ? this.card(builtin) : '';
+  if (serverHost) serverHost.innerHTML = servers.length ? servers.map(server => this.card(server)).join('') : `<p class="mcp-empty">${escapeHtml(t('settings.mcp.none'))}</p>`;
+  const rootLine = this.root.querySelector('.mcp-root');
+  if (rootLine && view.root) rootLine.textContent = t('settings.mcp.root', { root: view.root });
+ }
+
+ card(server) {
+  const id = escapeHtml(server.id);
+  const busy = this.busy.get(server.id);
+  const status = server.builtin ? 'builtin' : (STATUS[server.status] ? server.status : 'stopped');
+  const label = server.builtin ? t('settings.mcp.alwaysOn') : t(STATUS[status] || STATUS.stopped);
+  const tools = Array.isArray(server.tools) ? server.tools : [];
+  const error = server.error ? `<p class="mcp-error">${escapeHtml(server.error)}</p>` : '';
+  const detail = server.builtin ? t('settings.mcp.builtinDetail') : server.transport === 'stdio' ? server.command : server.url;
+  const toggle = server.builtin ? '' : `<button type="button" class="memory-switch" role="switch" data-act="enabled" aria-checked="${server.enabled ? 'true' : 'false'}" aria-label="${escapeHtml(t('settings.mcp.enable'))}"><span class="memory-switch-knob"></span></button>`;
+  const actions = server.builtin ? '' : `
+   <button type="button" class="settings-button" data-act="reconnect"${busy ? ' disabled' : ''}>${escapeHtml(busy || t('settings.mcp.reconnect'))}</button>
+   <button type="button" class="settings-button mcp-remove" data-act="remove"${busy ? ' disabled' : ''}>${escapeHtml(t('settings.mcp.remove'))}</button>`;
+  return `
+   <article class="mcp-item${server.enabled ? '' : ' is-off'}" data-id="${id}" data-builtin="${server.builtin ? 'true' : 'false'}">
+    <div class="mcp-item-head">
+     <div class="mcp-item-text">
+      <div class="mcp-item-title"><span class="mcp-dot is-${status}" aria-hidden="true"></span><h4>${escapeHtml(server.name)}</h4><span class="mcp-badge">${escapeHtml(label)}</span></div>
+      <p class="mcp-meta">${escapeHtml(t(TRANSPORT[server.transport] || TRANSPORT.stdio))}${detail ? ` · ${escapeHtml(detail)}` : ''} · ${escapeHtml(t('settings.mcp.toolCount', { n: tools.length }))}</p>
+     </div>
+     <div class="mcp-item-actions">${toggle}${actions}</div>
+    </div>
+    ${error}
+    <div class="mcp-tools">${tools.length ? tools.map(tool => this.tool(server, tool)).join('') : `<p class="mcp-empty">${escapeHtml(t('settings.mcp.noTools'))}</p>`}</div>
+   </article>`;
+ }
+
+ tool(server, tool) {
+  const name = escapeHtml(tool.name);
+  return `
+   <div class="mcp-tool${tool.enabled ? '' : ' is-off'}">
+    <div class="mcp-tool-text"><span class="mcp-tool-name">${name}</span>${tool.description ? `<span class="mcp-tool-about">${escapeHtml(tool.description)}</span>` : ''}</div>
+    <button type="button" class="memory-switch" role="switch" data-tool="${name}" aria-checked="${tool.enabled ? 'true' : 'false'}" aria-label="${name}"><span class="memory-switch-knob"></span></button>
+   </div>`;
+ }
+
+ async onClick(event) {
+  const button = event.target.closest('button');
+  if (!button || button.type !== 'button') return;
+  const item = button.closest('.mcp-item');
+  if (!item) return;
+  const id = item.dataset.id, builtin = item.dataset.builtin === 'true';
+  const tool = button.dataset.tool;
+  if (tool) {
+   const found = this.view?.servers.find(server => server.id === id)?.tools.find(entry => entry.name === tool);
+   if (!found) return;
+   button.disabled = true;
+   const answer = builtin ? await this.bridge.builtin({ [tool]: !found.enabled }) : await this.bridge.update(id, { tools: { [tool]: !found.enabled } });
+   button.disabled = false;
+   if (answer?.error) this.say(answer.error);
+   return;
+  }
+  const act = button.dataset.act;
+  if (act === 'enabled') {
+   const server = this.view?.servers.find(entry => entry.id === id);
+   if (!server) return;
+   button.disabled = true;
+   const answer = await this.bridge.update(id, { enabled: !server.enabled });
+   button.disabled = false;
+   if (answer?.error) this.say(answer.error);
+   return;
+  }
+  if (act === 'reconnect') {
+   this.busy.set(id, t('settings.mcp.connecting'));
+   this.paint();
+   const answer = await this.bridge.reconnect(id).catch(error => ({ error: error.message }));
+   this.busy.delete(id);
+   if (answer?.error) this.say(answer.error);
+   this.refresh();
+   return;
+  }
+  if (act === 'remove') {
+   const server = this.view?.servers.find(entry => entry.id === id);
+   if (!window.confirm(t('settings.mcp.confirm', { name: server?.name || '' }))) return;
+   const answer = await this.bridge.remove(id);
+   if (answer?.error) this.say(answer.error);
+  }
+ }
+
+ async onSubmit(event) {
+  event.preventDefault();
+  if (this.adding) return;
+  const form = this.form;
+  const transport = form.elements.transport.value;
+  const input = { name: form.elements.name.value.trim(), transport };
+  if (transport === 'stdio') input.command = form.elements.command.value.trim();
+  else input.url = form.elements.url.value.trim();
+  if (transport === 'stdio' ? !input.command : !input.url) { this.say(t('settings.mcp.needAddress')); return; }
+  const button = form.querySelector('button[type="submit"]');
+  this.adding = true;
+  button.disabled = true;
+  button.textContent = t('settings.mcp.connecting');
+  this.say('');
+  const answer = await this.bridge.add(input).catch(error => ({ error: error.message }));
+  this.adding = false;
+  button.disabled = false;
+  button.textContent = t('settings.mcp.connect');
+  if (answer?.error) { this.say(answer.error); return; }
+  if (answer?.status === 'error') { this.say(answer.error || t('settings.mcp.status.error')); }
+  form.elements.name.value = '';
+  form.elements.command.value = '';
+  form.elements.url.value = '';
+  this.refresh();
+ }
+
+ say(text) {
+  const line = this.root.querySelector('[data-status]');
+  if (line) line.textContent = text || '';
+ }
+}
+
+window.McpSettings = McpSettings;
+})();
