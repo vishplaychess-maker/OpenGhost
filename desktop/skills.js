@@ -26,6 +26,10 @@ const SKIP = new Set(['.git', 'node_modules', '__pycache__', '.venv', '.DS_Store
 
 const cache = new Map();
 const userAgent = () => `OpenGhost/${app.getVersion()}`;
+// Plugin skill folders (desktop/plugin-loader.js): each is a whole skill folder of its own, offered only while the
+// plugin is on. A function so the loader can be wired after this module is loaded.
+let pluginSkills = () => [];
+function setPluginProvider(fn) { pluginSkills = typeof fn === 'function' ? fn : () => []; }
 
 // --- SKILL.md --------------------------------------------------------------------------------------------------------
 
@@ -130,6 +134,12 @@ async function list(cwd, chats) {
   const skills = await Promise.all(dirs.map(name => load(path.join(place.dir, name), place.from)));
   for (const skill of skills) if (skill && !found.has(skill.name)) found.set(skill.name, skill);
  }
+ // Plugin skill folders: each one is a skill folder itself (not a container), read the same way as any other.
+ try {
+  const extra = await Promise.resolve(pluginSkills());
+  const skills = await Promise.all((Array.isArray(extra) ? extra : []).map(place => load(place.dir, place.from || 'plugin')));
+  for (const skill of skills) if (skill && !found.has(skill.name)) found.set(skill.name, skill);
+ } catch {}
  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -444,4 +454,4 @@ function setup({ fromApp, chats, changed }) {
 // What was fetched and never answered goes away with the app.
 app.on('will-quit', () => { for (const { fresh } of staged.values()) { try { fs.rmSync(fresh, { recursive: true, force: true }); } catch {} } });
 
-module.exports = { setup, list, read, prepare, commit, discard, install, frontmatter, describe, unzip, HOME };
+module.exports = { setup, list, read, prepare, commit, discard, install, frontmatter, describe, unzip, HOME, setPluginProvider };

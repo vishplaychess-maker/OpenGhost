@@ -101,6 +101,8 @@ if (MAIN_WINDOW) planIsland = new PlanIsland({ main, chat });
 new RulesSettings({ root: document.querySelector('#settings-rules'), chat: () => chat, settings });
 // The MCP servers, and the built-in tools, with a switch for each.
 new McpSettings({ root: document.querySelector('#settings-mcp') });
+// Plugins dropped into ~/.agents/plugins/: skills and MCP servers, each with an on/off switch.
+new PluginsSettings({ root: document.querySelector('#settings-plugins') });
 // The agent's helpers, beside the plan (helper-island.js). The quick chat's window has none.
 if (MAIN_WINDOW) helperIsland = new HelperIsland({ main, chat, plan: planIsland });
 // A widget's timer has run out (blocks.js): the sound of notifications while its chat is on screen, the system's

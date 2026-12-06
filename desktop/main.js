@@ -26,6 +26,7 @@ const Update = require('./update');
 const Pictures = require('./pictures');
 const Rules = require('./rules');
 const MCP = require('./mcp-client');
+const Plugins = require('./plugin-loader');
 
 const APP_ID = 'com.openghost.app';
 const ROOT = path.join(__dirname, '..');
@@ -621,6 +622,20 @@ if (process.argv.includes('--create-shortcut')) {
   // MCP servers (desktop/mcp-client.js): other programs' tools, and the built-in file, web and database ones. The
   // bridge is in place before any window loads; connecting happens in the background, so a slow server holds nothing up.
   MCP.setup({ fromApp, changed: tools => { for (const each of BrowserWindow.getAllWindows()) if (!each.isDestroyed()) each.webContents.send('mcp:changed', tools); } });
+  // Plugins (desktop/plugin-loader.js): skill and MCP plugins dropped into ~/.agents/plugins/. They sit on top of the
+  // existing skill and MCP systems; toggling one only shows or hides what it already provides.
+  Skills.setPluginProvider(() => Plugins.get().skillDirs());
+  Plugins.setup({
+   fromApp,
+   onChange: () => {
+    const mcp = MCP.get();
+    mcp.syncPluginServers(Plugins.get().mcpServers()).catch(() => {});
+    for (const each of BrowserWindow.getAllWindows()) if (!each.isDestroyed()) each.webContents.send('plugins:changed');
+    for (const each of BrowserWindow.getAllWindows()) if (!each.isDestroyed()) each.webContents.send('skills:changed');
+   },
+  });
+  Plugins.get().start();
+  MCP.get().syncPluginServers(Plugins.get().mcpServers()).catch(() => {});
   Keys.load();
   Quick.setup({
    fromApp, glass: GLASS, look, external, showMain, zoom: display => Size.zoom(display), icon: ICON, trayIcon: path.join(__dirname, process.platform === 'win32' ? 'icon.ico' : process.platform === 'darwin' ? 'trayTemplate.png' : 'icon.png'), stay: () => Routines.alive || Telegram.alive || WhatsApp.alive || Mobile.alive || Calendar.alive,

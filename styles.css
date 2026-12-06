@@ -25560,6 +25560,55 @@ html:root[data-theme="light"] .notepad.glass-lens {
   border-radius: 9px;
 }
 
+/* ---- Settings → Plugins (settings-plugins.js) -------------------------------------------------------------- */
+
+.plugin-root {
+  margin: 8px 0 0;
+}
+
+.plugin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.plugin-item .plugin-about {
+  margin: 6px 0 0;
+  color: var(--fg-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.plugin-item .plugin-dir {
+  margin: 6px 0 0;
+  color: var(--fg-tertiary, var(--fg-secondary));
+  font-size: 11.5px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.plugin-empty {
+  padding: 28px 20px;
+  border-radius: 14px;
+  background: rgba(var(--fg-rgb), 0.035);
+  box-shadow: inset 0 0 0 1px rgba(var(--fg-rgb), 0.06);
+  text-align: center;
+}
+
+.plugin-empty-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.plugin-empty-hint {
+  margin: 8px 0 0;
+  color: var(--fg-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+}
 /* ---- Settings → MCP Servers (settings-mcp.js) -------------------------------------------------------------- */
 
 .mcp-root {

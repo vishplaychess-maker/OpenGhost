@@ -443,6 +443,7 @@ function createManager(options = {}) {
  const index = new Map();
  let schemasCache = [];
  let config = readConfig(configFile);
+ let pluginServers = [];
  let started = false;
 
  const save = () => writeConfig(configFile, config);
@@ -450,7 +451,8 @@ function createManager(options = {}) {
 
  const stateOf = id => states.get(id) || { status: 'stopped', error: '', tools: [], resources: [], stderr: '' };
 
- function serverById(id) { return config.servers.find(item => item.id === id) || null; }
+ function serverById(id) { return config.servers.find(item => item.id === id) || pluginServers.find(item => item.id === id) || null; }
+ function allServers() { return [...config.servers, ...pluginServers]; }
 
  function toolEnabled(server, tool) {
   const map = server ? server.tools : config.builtins;
@@ -499,7 +501,7 @@ function createManager(options = {}) {
    index.set(name, { name, serverId: 'builtin', tool: tool.name, server: 'Built-in', effect: tool.effect, description: tool.description, inputSchema: tool.inputSchema, title: tool.name });
    schemasCache.push({ name, server: 'Built-in', serverId: 'builtin', tool: tool.name, description: `[MCP · Built-in] ${tool.description}`, inputSchema: tool.inputSchema, effect: tool.effect, title: tool.name });
   }
-  for (const server of config.servers) {
+  for (const server of allServers()) {
    if (!server.enabled) continue;
    const state = stateOf(server.id);
    if (state.status !== 'connected') continue;
@@ -516,6 +518,8 @@ function createManager(options = {}) {
    status: state.status, error: state.error || '', stderr: state.stderr || '',
    tools: state.tools.map(tool => ({ name: tool.name, title: String(tool.title || tool.name), description: String(tool.description || ''), effect: effectOf(tool), enabled: toolEnabled(server, tool.name) })),
    resources: state.resources.length,
+   plugin: !!server.plugin,
+   pluginId: server.pluginId || '',
   };
  }
 
@@ -528,7 +532,7 @@ function createManager(options = {}) {
   };
   return {
    root,
-   servers: [builtin, ...config.servers.map(publicStatus)],
+   servers: [builtin, ...config.servers.map(publicStatus), ...pluginServers.map(publicStatus)],
    tools: schemasCache.length,
    builtinRoot: root,
   };
@@ -736,6 +740,7 @@ function createManager(options = {}) {
  async function update(id, changes) {
   const server = serverById(String(id || ''));
   if (!server) return { error: 'Unknown MCP server' };
+  if (server.plugin) return { error: 'This MCP server comes from a plugin: manage it in Settings → Plugins' };
   const next = changes && typeof changes === 'object' ? changes : {};
   if (typeof next.name === 'string') { const name = cleanName(next.name); if (name) server.name = name; }
   if (typeof next.enabled === 'boolean') server.enabled = next.enabled;
@@ -767,7 +772,9 @@ function createManager(options = {}) {
  }
 
  async function remove(id) {
-  const at = config.servers.findIndex(server => server.id === String(id || ''));
+  const target = String(id || '');
+  if (pluginServers.some(server => server.id === target)) return { error: 'This MCP server comes from a plugin: manage it in Settings → Plugins' };
+  const at = config.servers.findIndex(server => server.id === target);
   if (at < 0) return { error: 'Unknown MCP server' };
   const [server] = config.servers.splice(at, 1);
   save();
@@ -783,7 +790,37 @@ function createManager(options = {}) {
   // The built-in tools exist at once; a saved server is tried beside it, and one that fails says so without holding
   // the window up.
   rebuild();
-  await Promise.allSettled(config.servers.filter(server => server.enabled !== false).map(server => connect(server)));
+  await Promise.allSettled(allServers().filter(server => server.enabled !== false).map(server => connect(server)));
+ }
+
+ // Plugin-provided MCP servers (desktop/plugin-loader.js). They are not written to the user's config: only their
+ // on/off state lives with the plugin. A sync connects newly enabled ones and disconnects the rest.
+ async function syncPluginServers(defs) {
+  const next = [];
+  const wanted = Array.isArray(defs) ? defs : [];
+  for (const item of wanted) {
+   if (!item || typeof item !== 'object') continue;
+   let clean;
+   try { clean = validate(item); } catch { continue; }
+   const id = String(item.id || '').slice(0, 80) || `plugin-${crypto.randomBytes(4).toString('hex')}`;
+   next.push({ ...clean, id, enabled: item.enabled !== false, tools: {}, plugin: true, pluginId: String(item.pluginId || '') });
+  }
+  const nextIds = new Set(next.map(server => server.id));
+  for (const server of pluginServers) {
+   if (!nextIds.has(server.id)) { await disconnect(server.id); states.delete(server.id); }
+  }
+  const before = new Map(pluginServers.map(server => [server.id, server]));
+  pluginServers = next;
+  rebuild();
+  const jobs = [];
+  for (const server of pluginServers) {
+   const was = before.get(server.id);
+   const same = was && was.enabled === server.enabled && was.transport === server.transport && was.command === server.command && was.url === server.url;
+   if (!server.enabled) { jobs.push(disconnect(server.id)); continue; }
+   if (!same || stateOf(server.id).status !== 'connected') jobs.push(connect(server));
+  }
+  await Promise.allSettled(jobs);
+  return list();
  }
 
  async function stop() {
@@ -803,7 +840,7 @@ function createManager(options = {}) {
  return {
   get root() { return root; },
   get configPath() { return configFile; },
-  start, stop, list, rebuild, connect, disconnect, reconnect, add, update, builtinUpdate, remove, call, cancel, authorize, consume, readResource,
+  start, stop, list, rebuild, connect, disconnect, reconnect, add, update, builtinUpdate, remove, call, cancel, authorize, consume, readResource, syncPluginServers,
   get schemas() { return schemasCache; },
   get index() { return index; },
   state: stateOf,

@@ -95,20 +95,21 @@ class McpSettings {
   const id = escapeHtml(server.id);
   const busy = this.busy.get(server.id);
   const status = server.builtin ? 'builtin' : (STATUS[server.status] ? server.status : 'stopped');
-  const label = server.builtin ? t('settings.mcp.alwaysOn') : t(STATUS[status] || STATUS.stopped);
+  const label = server.plugin ? t('settings.mcp.plugin') : server.builtin ? t('settings.mcp.alwaysOn') : t(STATUS[status] || STATUS.stopped);
   const tools = Array.isArray(server.tools) ? server.tools : [];
   const error = server.error ? `<p class="mcp-error">${escapeHtml(server.error)}</p>` : '';
   const detail = server.builtin ? t('settings.mcp.builtinDetail') : server.transport === 'stdio' ? server.command : server.url;
-  const toggle = server.builtin ? '' : `<button type="button" class="memory-switch" role="switch" data-act="enabled" aria-checked="${server.enabled ? 'true' : 'false'}" aria-label="${escapeHtml(t('settings.mcp.enable'))}"><span class="memory-switch-knob"></span></button>`;
-  const actions = server.builtin ? '' : `
+  const managed = !!server.plugin;
+  const toggle = (server.builtin || managed) ? '' : `<button type="button" class="memory-switch" role="switch" data-act="enabled" aria-checked="${server.enabled ? 'true' : 'false'}" aria-label="${escapeHtml(t('settings.mcp.enable'))}"><span class="memory-switch-knob"></span></button>`;
+  const actions = (server.builtin || managed) ? '' : `
    <button type="button" class="settings-button" data-act="reconnect"${busy ? ' disabled' : ''}>${escapeHtml(busy || t('settings.mcp.reconnect'))}</button>
    <button type="button" class="settings-button mcp-remove" data-act="remove"${busy ? ' disabled' : ''}>${escapeHtml(t('settings.mcp.remove'))}</button>`;
   return `
-   <article class="mcp-item${server.enabled ? '' : ' is-off'}" data-id="${id}" data-builtin="${server.builtin ? 'true' : 'false'}">
+   <article class="mcp-item${server.enabled ? '' : ' is-off'}" data-id="${id}" data-builtin="${server.builtin ? 'true' : 'false'}" data-plugin="${managed ? 'true' : 'false'}">
     <div class="mcp-item-head">
      <div class="mcp-item-text">
       <div class="mcp-item-title"><span class="mcp-dot is-${status}" aria-hidden="true"></span><h4>${escapeHtml(server.name)}</h4><span class="mcp-badge">${escapeHtml(label)}</span></div>
-      <p class="mcp-meta">${escapeHtml(t(TRANSPORT[server.transport] || TRANSPORT.stdio))}${detail ? ` · ${escapeHtml(detail)}` : ''} · ${escapeHtml(t('settings.mcp.toolCount', { n: tools.length }))}</p>
+      <p class="mcp-meta">${escapeHtml(t(TRANSPORT[server.transport] || TRANSPORT.stdio))}${detail ? ` · ${escapeHtml(detail)}` : ''} · ${escapeHtml(t('settings.mcp.toolCount', { n: tools.length }))}${managed ? ` · ${escapeHtml(t('settings.mcp.pluginHint'))}` : ''}</p>
      </div>
      <div class="mcp-item-actions">${toggle}${actions}</div>
     </div>
@@ -119,10 +120,11 @@ class McpSettings {
 
  tool(server, tool) {
   const name = escapeHtml(tool.name);
+  const toggle = server.plugin ? '' : `<button type="button" class="memory-switch" role="switch" data-tool="${name}" aria-checked="${tool.enabled ? 'true' : 'false'}" aria-label="${name}"><span class="memory-switch-knob"></span></button>`;
   return `
    <div class="mcp-tool${tool.enabled ? '' : ' is-off'}">
     <div class="mcp-tool-text"><span class="mcp-tool-name">${name}</span>${tool.description ? `<span class="mcp-tool-about">${escapeHtml(tool.description)}</span>` : ''}</div>
-    <button type="button" class="memory-switch" role="switch" data-tool="${name}" aria-checked="${tool.enabled ? 'true' : 'false'}" aria-label="${name}"><span class="memory-switch-knob"></span></button>
+    ${toggle}
    </div>`;
  }
 

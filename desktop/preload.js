@@ -256,6 +256,12 @@ contextBridge.exposeInMainWorld('openghost', {
   resource: (serverId, uri) => ipcRenderer.invoke('mcp:read-resource', serverId, uri),
   onChange: callback => { mcpWatch.add(callback); },
  },
+ plugins: {
+  list: () => ipcRenderer.invoke('plugins:list'),
+  set: (id, enabled) => ipcRenderer.invoke('plugins:set', id, enabled),
+  refresh: () => ipcRenderer.invoke('plugins:refresh'),
+  onChange: callback => { ipcRenderer.on('plugins:changed', () => callback()); },
+ },
  tools: {
   run: (id, name, args, cwd, ticket) => ipcRenderer.invoke('tool:run', id, name, args, cwd, ticket),
   authorize: (name, args) => ipcRenderer.invoke('tool:authorize', name, args),
