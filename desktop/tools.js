@@ -1,6 +1,7 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -246,7 +247,7 @@ function decode(buffer, charset = 'utf-8') {
  return text;
 }
 
-async function runShell(id, { command, timeout }, cwd) {
+async function runShell(id, { command, timeout, wait_for, wait_timeout }, cwd) {
  if (typeof command !== 'string' || !command.trim()) return { error: 'command is empty' };
  if (inPrivateStore(cwd) || command.replaceAll('/', '\\').toLowerCase().includes(privateRoot().replaceAll('/', '\\').toLowerCase())) return { error: 'Application data is private and cannot be opened from a folder.' };
  const { exe } = await detectShell();
@@ -255,12 +256,15 @@ async function runShell(id, { command, timeout }, cwd) {
  const file = path.join(dir, `command-${process.pid}-${String(id).replace(/[^\w-]/g, '')}.${WINDOWS ? 'ps1' : 'sh'}`);
  if (WINDOWS) await fs.promises.writeFile(file, `\ufeff${PRELUDE}${command}${EPILOGUE}`, 'utf8');
  else await fs.promises.writeFile(file, `#!${SYSTEM.shell.exe}\nexport LANG=${SYSTEM.lang}\n${command}\n`, { mode: 0o700 });
- const seconds = clampSeconds(timeout, TIMEOUT.shell);
+ const waitFor = typeof wait_for === 'string' ? wait_for.trim().slice(0, 500) : '';
+ const seconds = clampSeconds(waitFor ? (wait_timeout || timeout || 300) : timeout, waitFor ? 300 : TIMEOUT.shell);
  const args = WINDOWS ? ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file] : [file];
- const result = await run(id, exe, args, { cwd, timeout: seconds });
+ const result = await run(id, exe, args, { cwd, timeout: seconds, waitFor });
  fs.promises.rm(file, { force: true }).catch(() => {});
  if (result.error && result.code === null) return { error: result.error };
- return { code: result.code, output: result.output, timedOut: result.timedOut, cancelled: result.cancelled, seconds: result.seconds, timeout: seconds };
+ const out = { code: result.code, output: result.output, timedOut: result.timedOut, cancelled: result.cancelled, seconds: result.seconds, timeout: seconds };
+ if (waitFor) { out.wait_for = waitFor; out.matched = result.matched || false; if (out.matched) out.note = 'The command was stopped after the requested text appeared in its output.'; }
+ return out;
 }
 
 async function cancellable(id, work) {
@@ -615,7 +619,9 @@ async function runTool(id, name, args, cwd, sender, ticket) {
    return { error: explain(error) };
   }
  }
- const browser = name.startsWith('browser_'), tool = TOOLS[name], params = args && typeof args === 'object' ? args : {};
+ const browser = name.startsWith('browser_'), params = args && typeof args === 'object' ? args : {};
+ const toolName = name === 'terminal_wait_for' ? SYSTEM.tool : name;
+ const tool = TOOLS[toolName];
  // The accessibility tree of another program, through the agent-desktop program. The same rule as the mouse: what
  // changes the computer does not happen without its ticket. It belongs to no project folder either.
  if (AgentDesktop.NAMES.has(name)) {
@@ -624,6 +630,11 @@ async function runTool(id, name, args, cwd, sender, ticket) {
   } catch (error) {
    return { error: explain(error) };
   }
+ }
+ // Terminal commands also require a one-use approval ticket.
+ if (isShellTool(name)) {
+  const refused = shellConsume(name, params, ticket, sender?.id);
+  if (refused) return { error: refused };
  }
  if (!browser && !tool) return { error: `Unknown tool ${name}` };
  const files = name === 'browser_upload' || (name === 'browser_screenshot' && params.save_to !== undefined);
@@ -636,8 +647,42 @@ async function runTool(id, name, args, cwd, sender, ticket) {
  }
 }
 
+// Terminal commands use the same one-use ticket as mouse/keyboard/desktop actions: the renderer asks after the user
+// allowed that exact command on a card, and the main process refuses to run it without the matching ticket.
+const shellTickets = new Map();
+const SHELL_TICKET = { seconds: 300, most: 300 };
+const shellDigest = (name, args) => crypto.createHash('sha256').update(JSON.stringify([name, {
+ command: typeof args?.command === 'string' ? args.command : '',
+ wait_for: typeof args?.wait_for === 'string' ? args.wait_for : '',
+}])).digest('hex');
+const shellOwner = sender => String(sender === undefined || sender === null ? '' : sender);
+function shellPrune() {
+ const now = Date.now();
+ for (const [token, row] of shellTickets) if (row.expires < now) shellTickets.delete(token);
+ while (shellTickets.size >= SHELL_TICKET.most) shellTickets.delete(shellTickets.keys().next().value);
+}
+function shellAuthorize(name, args, sender) {
+ const command = typeof args?.command === 'string' ? args.command.trim() : '';
+ if (!command) return { error: 'command is empty' };
+ shellPrune();
+ const token = crypto.randomBytes(24).toString('hex');
+ shellTickets.set(token, { hash: shellDigest(name, args), owner: shellOwner(sender), expires: Date.now() + SHELL_TICKET.seconds * 1000 });
+ return { ticket: token };
+}
+function shellConsume(name, args, ticket, sender) {
+ const row = shellTickets.get(String(ticket || ''));
+ if (!row) return 'This terminal command was not approved. Ask the user to allow it first.';
+ shellTickets.delete(String(ticket));
+ if (row.expires < Date.now()) return 'The approval for this terminal command has expired. Ask the user again.';
+ if (row.owner !== shellOwner(sender)) return 'This approval belongs to another window. Ask the user to allow the command here.';
+ if (row.hash !== shellDigest(name, args)) return 'The command changed after it was approved. Ask the user to allow the new command.';
+ return '';
+}
+function isShellTool(name) { return name === SYSTEM.tool || name === 'terminal_wait_for'; }
+
 // Called from the renderer only after the user has allowed this exact action on its card (chat.js).
 function authorize(name, args, sender) {
+ if (isShellTool(name)) return shellAuthorize(name, args && typeof args === 'object' ? args : {}, sender?.id);
  if (AgentDesktop.NAMES.has(name)) return AgentDesktop.authorize(name, args && typeof args === 'object' ? args : {}, sender?.id);
  if (!Automation.NAMES.has(name)) return { error: `Unknown tool ${name}` };
  return Automation.authorize(name, args && typeof args === 'object' ? args : {}, sender?.id);

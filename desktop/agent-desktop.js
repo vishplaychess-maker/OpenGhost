@@ -63,7 +63,11 @@ function plan(name, a = {}) {
  if (!NAMES.has(name)) return fail(`Unknown tool ${name}`);
  // Physical input is the program's `--headed` mode: it takes the foreground and moves the cursor. It is never taken
  // from what the model writes — only drag needs it, and there the engine says so itself.
- for (const key of ['headed', '--headed', 'xy', '--xy', 'force', '--force']) if (key in a && !(name === 'desktop_close' && key === 'force')) return fail(`"${key}" is not something you may pass`);
+ for (const key of ['headed', '--headed', 'xy', '--xy']) if (key in a) return fail(`"${key}" is not something you may pass`);
+ // force is only a danger-zone override the user must explicitly ask for; it is never a way to skip approval.
+ if ('--force' in a) return fail('"--force" is not something you may pass');
+ if ('force' in a && typeof a.force !== 'boolean') return fail('force must be true or false');
+ if (a.force === true && !ACT.has(name)) return fail('force is only for actions that change the computer');
  const app = a.app === undefined ? null : word(a.app, 200);
  if (a.app !== undefined && !app) return fail('an application is named by one short word');
  const id = a.windowId === undefined ? null : word(a.windowId, 40);
@@ -344,6 +348,42 @@ async function status() {
  return { present: true, version: where.version, exe: where.exe, platform: data?.platform || process.platform, permissions: data?.permissions || null, surfaces: data?.supported_surfaces || [] };
 }
 
+// --- danger zone ----------------------------------------------------------------------------------------
+// Some places must not be clicked or typed into by the agent unless the user explicitly forced the action: password /
+// secret fields and browser address bars. The check is best-effort (accessibility metadata) and only blocks when it is
+// confident; it never replaces the approval ticket.
+const DANGER_NAME = /\b(password|pass ?word|passcode|pin code|secret key|recovery key|seed phrase|2fa code|one[- ]time code|verification code|card number|cvv|cvc|security code|address and search bar|address bar|omnibox|location bar|url bar|search or enter address|search with google or enter address)\b/i;
+const DANGER_ROLE = /\b(password|securetextfield|securetext)\b/i;
+const DANGER_HINT = /\b(password|passcode|pin|secret|cvv|cvc)\b/i;
+
+async function readProp(exe, ref, property) {
+ const answer = await call(exe, ['get', ref, '--property', property], { ms: 5000 }).catch(() => null);
+ if (!answer || answer.missing || answer.code !== 0) return '';
+ try {
+  const data = JSON.parse(answer.out)?.data;
+  if (typeof data === 'string') return data;
+  if (data && typeof data[property] === 'string') return data[property];
+  if (data && typeof data.value === 'string') return data.value;
+  return typeof data === 'object' ? JSON.stringify(data) : String(data ?? '');
+ } catch { return String(answer.out || '').trim(); }
+}
+
+async function dangerReason(exe, name, args) {
+ const ref = typeof args?.ref === 'string' && REF.test(args.ref) ? args.ref : null;
+ const refs = [ref, (REF.test(String(args?.from || '')) ? String(args.from) : null), (REF.test(String(args?.to || '')) ? String(args.to) : null)].filter(Boolean);
+ if (!refs.length) return '';
+ for (const target of refs) {
+  const [role, label, title] = await Promise.all([readProp(exe, target, 'role'), readProp(exe, target, 'name'), readProp(exe, target, 'title')]);
+  const text = [label, title].filter(Boolean).join(' ');
+  if (DANGER_ROLE.test(role)) return `Danger zone: ${target} looks like a password/secure field (${role || 'secure'}). Re-run only if the user explicitly asked to enter a secret there and pass force: true.`;
+  if (DANGER_NAME.test(text)) return `Danger zone: ${target} looks like a sensitive field ("${text.slice(0, 120)}"). Re-run only if the user explicitly asked for this exact action and pass force: true.`;
+  // Heuristic: a browser-like app + single-line text field named with "address"/"search" was caught above; also block
+  // typing into obvious password-labelled controls even when role is generic.
+  if (name === 'desktop_type' && DANGER_HINT.test(text) && /text|field|input|edit/i.test(role)) return `Danger zone: ${target} may be a secret input ("${text.slice(0, 120)}"). Re-run only if the user explicitly asked for this exact action and pass force: true.`;
+ }
+ return '';
+}
+
 // --- doing it --------------------------------------------------------------------------------------------
 
 async function run(name, args, { ticket = '', sender, id = '' } = {}) {
@@ -358,6 +398,15 @@ async function run(name, args, { ticket = '', sender, id = '' } = {}) {
  // getAppPath is the app's own folder while it is being worked on, and the built app has no such folder to write in.
  const dir = logDir({ packaged: app.isPackaged, repo: app.getAppPath(), userData: app.getPath('userData') });
  if (!where) { log(dir, { tool: name, ok: false, missing: true }); return { error: `Error: ${MISSING}` }; }
+ // Danger zone: block actions aimed at password/secret fields or browser address bars unless the user explicitly
+ // forced the action (force: true). This is best-effort and never replaces the approval ticket.
+ if (ACT.has(name) && args?.force !== true && ['desktop_click', 'desktop_type', 'desktop_drag'].includes(name)) {
+  const danger = await dangerReason(where.exe, name, args && typeof args === 'object' ? args : {}).catch(() => '');
+  if (danger) {
+   log(dir, { tool: name, ok: false, code: 'DANGER_ZONE', ms: 0, physical: asked.physical === true, id: String(id || ''), args: args && typeof args === 'object' ? args : {} });
+   return { error: `Error: ${danger}` };
+  }
+ }
  const started = Date.now();
  // The program offers a --trace file of its own, but it insists the path be a private, owner-only, single-link file
  // and refuses otherwise; that is its own machine's rule, not something this app should bet every call on. What the

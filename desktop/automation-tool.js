@@ -10,7 +10,8 @@ const path = require('node:path');
 const { app, nativeImage } = require('electron');
 
 const INPUT = new Set(['move_mouse', 'left_click', 'right_click', 'type_text', 'press_key']);
-const NAMES = new Set([...INPUT, 'take_screenshot']);
+const READS = new Set(['take_screenshot', 'desktop_screenshot_and_read']);
+const NAMES = new Set([...INPUT, ...READS]);
 const TICKET = { seconds: 300, most: 300 };
 const SCREEN = { width: 1600, quality: 72 };
 const LOG = { bytes: 512 * 1024 };
@@ -195,7 +196,7 @@ async function pressKey(args) {
  return { key: combo.label };
 }
 
-async function screenshot() {
+async function grabScreen() {
  const { screen } = await library();
  const shot = await screen.grab();
  if (!shot?.width || !shot?.height) return { error: 'The screen could not be read' };
@@ -213,10 +214,73 @@ async function screenshot() {
  if (image.isEmpty()) return { error: 'The screen could not be turned into a picture' };
  if (scale < 1) image = image.resize({ width: Math.round(size.width * scale), quality: 'good' });
  const jpeg = image.toJPEG(SCREEN.quality), shown = image.getSize();
- return { image: `data:image/jpeg;base64,${jpeg.toString('base64')}`, width: shown.width, height: shown.height, screen: size, bytes: jpeg.length };
+ return { jpeg, image, shown, size };
 }
 
-const ACTIONS = { move_mouse: moveMouse, left_click: () => click('left'), right_click: () => click('right'), type_text: typeText, press_key: pressKey, take_screenshot: screenshot };
+async function screenshot() {
+ const shot = await grabScreen();
+ if (shot.error) return shot;
+ return { image: `data:image/jpeg;base64,${shot.jpeg.toString('base64')}`, width: shot.shown.width, height: shot.shown.height, screen: shot.size, bytes: shot.jpeg.length };
+}
+
+let ocrWorker = null;
+let ocrLoading = null;
+async function ocrEngine() {
+ if (ocrWorker) return ocrWorker;
+ ocrLoading ||= (async () => {
+  const { createWorker } = require('tesseract.js');
+  const cachePath = path.join(app.getPath('userData'), 'ocr');
+  fs.mkdirSync(cachePath, { recursive: true });
+  const worker = await createWorker('eng', 1, { cachePath, logger: () => {} });
+  ocrWorker = worker;
+  return worker;
+ })().catch(error => { ocrLoading = null; throw error; });
+ return ocrLoading;
+}
+
+const OCR_MAX = { words: 400, text: 12000 };
+
+async function screenshotAndRead() {
+ const shot = await grabScreen();
+ if (shot.error) return shot;
+ let text = '';
+ let words = [];
+ let ocrError = '';
+ try {
+  const worker = await ocrEngine();
+  const result = await worker.recognize(shot.jpeg);
+  const data = result?.data || {};
+  text = String(data.text || '').replace(/\s+$/g, '').slice(0, OCR_MAX.text);
+  const raw = Array.isArray(data.words) ? data.words : [];
+  // Scale OCR bbox coords (image pixels) back to screen pixels so the model can click them.
+  const sx = shot.size.width / Math.max(1, shot.shown.width);
+  const sy = shot.size.height / Math.max(1, shot.shown.height);
+  words = raw.filter(w => String(w?.text || '').trim()).slice(0, OCR_MAX.words).map(w => {
+   const b = w.bbox || {};
+   const x0 = Math.round((Number(b.x0) || 0) * sx);
+   const y0 = Math.round((Number(b.y0) || 0) * sy);
+   const x1 = Math.round((Number(b.x1) || 0) * sx);
+   const y1 = Math.round((Number(b.y1) || 0) * sy);
+   return { text: String(w.text || '').trim().slice(0, 120), confidence: Math.round(Number(w.confidence) || 0), x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0), cx: Math.round((x0 + x1) / 2), cy: Math.round((y0 + y1) / 2) };
+  });
+ } catch (error) {
+  ocrError = String(error && error.message || error || 'OCR failed').replace(/\s+/g, ' ').trim().slice(0, 300);
+ }
+ return {
+  image: `data:image/jpeg;base64,${shot.jpeg.toString('base64')}`,
+  width: shot.shown.width,
+  height: shot.shown.height,
+  screen: shot.size,
+  bytes: shot.jpeg.length,
+  text,
+  words,
+  wordCount: words.length,
+  ocrError: ocrError || undefined,
+  note: 'Bounding boxes (x,y,width,height,cx,cy) are in screen pixels. Use cx,cy as click targets. OCR is best-effort; prefer desktop_snapshot for accessible UI elements when available.',
+ };
+}
+
+const ACTIONS = { move_mouse: moveMouse, left_click: () => click('left'), right_click: () => click('right'), type_text: typeText, press_key: pressKey, take_screenshot: screenshot, desktop_screenshot_and_read: screenshotAndRead };
 
 // `args` came from the model as JSON. Input actions are refused without the ticket the approval card's Allow produced.
 async function run(id, name, args, ticket, sender) {

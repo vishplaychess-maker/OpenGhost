@@ -107,6 +107,7 @@
     "qrcode": "^1.5.4",
     "technicalindicators": "^3.1.0",
     "telegraf": "^4.16.3",
+    "tesseract.js": "^5.1.1",
     "ws": "^8.22.0"
   }
 }

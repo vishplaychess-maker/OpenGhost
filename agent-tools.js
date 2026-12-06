@@ -9,7 +9,7 @@ const MODES = ['ask', 'auto', 'full'];
 
 // Tools that act on the computer itself, outside any project folder. Every input action is confirmed with the user on a
 // card in every mode, and the main process runs it only with the one-use ticket that Allow produces (desktop/automation-tool.js).
-const AUTOMATION = new Set(['take_screenshot', 'move_mouse', 'left_click', 'right_click', 'type_text', 'press_key']);
+const AUTOMATION = new Set(['take_screenshot', 'desktop_screenshot_and_read', 'move_mouse', 'left_click', 'right_click', 'type_text', 'press_key']);
 const AUTOMATION_INPUT = new Set(['move_mouse', 'left_click', 'right_click', 'type_text', 'press_key']);
 // The same computer, read and worked through the operating system's account of it instead of the screen: the
 // accessibility tree, by way of the agent-desktop program. What is looked at needs no permission beyond what reads
@@ -102,7 +102,15 @@ const SCHEMAS = [
   command: { type: 'string', description: SHELL.command },
   description: PURPOSE('command'),
   timeout: { type: 'integer', description: 'Seconds before the command is stopped, 120 by default, 900 at most' },
+  wait_for: { type: 'string', description: 'Optional. For a long-running command, return as soon as this text appears in the output (for example "Build successful" or "listening on"). The process is stopped after the match is seen.' },
+  wait_timeout: { type: 'integer', description: 'How many seconds to wait for wait_for, 1 to 900 (defaults to timeout or 300)' },
  }, ['command', 'description']),
+ fn('terminal_wait_for', 'Run a shell command and wait until a specific text appears in its output. Use it for long-running commands like installs, builds or dev servers when you need to know they reached a ready state (for example "Build successful", "compiled", "listening on"). Returns the output seen so far and whether the text was matched. The command is stopped after the match. Requires the same approval as a normal shell command.', {
+  command: { type: 'string', description: SHELL.command },
+  wait_for: { type: 'string', description: 'The text to wait for in the command output' },
+  description: PURPOSE('command'),
+  wait_timeout: { type: 'integer', description: 'How many seconds to wait, 1 to 900 (default 300)' },
+ }, ['command', 'wait_for', 'description']),
  fn('read_file', 'Read a text file or the text of a PDF, or look at an image: PNG, JPEG, WebP, GIF, BMP, ICO and AVIF files come back as a picture you can see. Text comes as up to 2000 lines; for longer files pass offset (first line, starting at 1) and limit.', {
   path: { type: 'string', description: 'File path, relative to the project folder or absolute' },
   offset: { type: 'integer', description: 'First line to read, starting at 1' },
@@ -340,6 +348,7 @@ const SCHEMAS = [
  // The computer's own screen, mouse and keyboard. They work outside the project folder, on the main display, and every
  // step that touches the mouse or the keyboard is shown to the user for approval first.
  fn('take_screenshot', 'Look at the main screen of this computer as it is now: the desktop and whatever apps are open. Use it before acting to find where things are, and after each action to see what changed. The answer tells you the screen size in pixels; the picture may be scaled down to fit, so convert a position you see into screen pixels before moving the mouse or clicking.', {}, []),
+ fn('desktop_screenshot_and_read', 'Take a screenshot of the main screen and read it with local OCR. Use it to "see" on-screen text and get bounding boxes for UI elements before clicking. Returns the screenshot, recognized text, and word boxes with screen-pixel coordinates (x,y,width,height,cx,cy) so you can click cx,cy. OCR is best-effort; prefer desktop_snapshot for accessible app UI when available.', {}, []),
  fn('move_mouse', 'Move the mouse pointer to a place on the main screen, in screen pixels: x from 0 at the left edge to the screen width minus 1, y from 0 at the top to the screen height minus 1. Take a screenshot first: it gives you the screen size and shows what is where. Moving the pointer clicks nothing. The user is asked to allow it.', {
   x: { type: 'integer', description: 'Horizontal position in screen pixels, from the left edge' },
   y: { type: 'integer', description: 'Vertical position in screen pixels, from the top edge' },
@@ -387,14 +396,16 @@ const SCHEMAS = [
   direction: { type: 'string', description: 'up, down, left or right; down by default' },
   amount: { type: 'integer', description: 'How many units, 1 to 50; 3 by default' },
  }, ['ref']),
- fn('desktop_click', 'Press a control by its address, the way an assistive technology presses it: no pointer moves and no window is taken. The user is asked to allow every click. A double click is another thing — the program can only do it physically, so it moves the real pointer and takes the window; use it only when one press will not do.', {
+ fn('desktop_click', 'Press a control by its address, the way an assistive technology presses it: no pointer moves and no window is taken. The user is asked to allow every click. A double click is another thing — the program can only do it physically, so it moves the real pointer and takes the window; use it only when one press will not do. Password/secret fields and browser address bars are blocked unless the user explicitly asked for that exact action and you pass force: true.', {
   ref: { type: 'string', description: 'An address from a reading of the same program' },
   action: { type: 'string', description: 'press (the usual), right for a context menu, or double' },
+  force: { type: 'boolean', description: 'Only set true when the user explicitly asked to act on a sensitive/password/address-bar field' },
   description: PURPOSE('action'),
  }, ['ref']),
- fn('desktop_type', 'Put text into a field by its address. The user sees the words before they go, so write them out as they should stand. Keep passwords, tokens and other secrets out of it unless the person asked you to enter them.', {
+ fn('desktop_type', 'Put text into a field by its address. The user sees the words before they go, so write them out as they should stand. Keep passwords, tokens and other secrets out of it unless the person asked you to enter them. Password/secret fields and browser address bars are blocked unless the user explicitly asked for that exact action and you pass force: true.', {
   ref: { type: 'string', description: 'The field, as an address from a reading' },
   text: { type: 'string', description: 'The exact text to put in' },
+  force: { type: 'boolean', description: 'Only set true when the user explicitly asked to type into a sensitive/password/address-bar field' },
   description: PURPOSE('text'),
  }, ['ref', 'text']),
  fn('desktop_press', 'Send a key or a shortcut — "return", "escape", "tab", "ctrl+s", "alt+tab" — to a program without moving the pointer. Prefer pressing a button by its address: a key goes to whatever has focus and may not be the window you meant. The user is asked to allow every key.', {
@@ -403,9 +414,10 @@ const SCHEMAS = [
   windowId: { type: 'string', description: 'Which window, when several share one name' },
   description: PURPOSE('keys'),
  }, ['combo']),
- fn('desktop_drag', 'Drag one element onto another, by their addresses. The program can only do this with physical input: it takes the window and moves the real pointer. Use it where no semantic path exists — a sortable list, a canvas, a resize handle — and never as a way to click a button.', {
+ fn('desktop_drag', 'Drag one element onto another, by their addresses. The program can only do this with physical input: it takes the window and moves the real pointer. Use it where no semantic path exists — a sortable list, a canvas, a resize handle — and never as a way to click a button. Sensitive/password/address-bar targets are blocked unless the user explicitly asked and you pass force: true.', {
   from: { type: 'string', description: 'The element to take hold of' },
   to: { type: 'string', description: 'The element to put it on' },
+  force: { type: 'boolean', description: 'Only set true when the user explicitly asked to drag to/from a sensitive field' },
   description: PURPOSE('action'),
  }, ['from', 'to']),
  fn('desktop_window', 'Bring a window to the front, minimize, maximize, restore, resize or move it. Bringing one to the front takes the foreground from whatever the person is doing, so say what you need it for.', {
@@ -983,13 +995,15 @@ function needsApproval(name, args, { mode, cwd, attached = [], apart = null, pan
   case 'write_file':
   case 'edit_file': return ask || !inside(cwd, args.path);
   case 'video_frames': return (ask && !inside(cwd, args.path) && !attachedFile(videos, cwd, args.path)) || (!!args.save_to && (ask || !inside(cwd, args.save_to)));
-  case SHELL.tool: return ask || riskyShell(args.command, cwd);
+  case SHELL.tool:
+  case 'terminal_wait_for': return ask || riskyShell(args.command, cwd);
   case 'git': return !readOnlyGit(args.args) && (ask || riskyGit(args.args));
   case 'web_search':
   case 'find_media':
   case 'fetch_url': return ask;
   // Looking at the screen without touching it is a read: asked about where reads are, free in auto and full.
-  case 'take_screenshot': return ask;
+  case 'take_screenshot':
+  case 'desktop_screenshot_and_read': return ask;
   // What the agent sees in the browser is shown freely; a picture fetched from the internet or read from a file
   // outside the project is asked about as fetch_url and read_file are.
   case 'show_pictures': return ask && pictureList(args).some(item => item.url || (item.path && !inside(cwd, item.path)));
@@ -1026,7 +1040,7 @@ function approvalRule(name, args, { cwd = '', apart = null, panel = null } = {})
   return !/^(?:[a-z][\w+.-]*:|[\\/])/i.test(text);
  };
  if (ALWAYS_READ.has(name)) return rule();
- if (name === SHELL.tool) return typeof args.command === 'string' && args.command.trim() ? exact(args.command) : null;
+ if (name === SHELL.tool || name === 'terminal_wait_for') return typeof args.command === 'string' && args.command.trim() ? exact(args.command) : null;
  if (name === 'git') return Array.isArray(args.args) || typeof args.args === 'string' ? exact(args.args) : null;
  if (name === 'write_file' || name === 'edit_file' || (name === 'browser_screenshot' && args.save_to !== undefined)) {
   const full = pathScope(name === 'browser_screenshot' ? args.save_to : args.path), project = full !== null && (full === folder || full.startsWith(`${folder}${PATHS.sep}`));
@@ -1075,6 +1089,7 @@ function describe(name, args, cwd, apart = null, panel = null) {
  const file = { kind: 'file', label: String(args.path || '').split(/[\\/]/).filter(Boolean).pop() || String(args.path || ''), title: relative(cwd, args.path || '.') };
  const site = url => ({ kind: 'site', label: host(url), title: url });
  switch (name) {
+  case 'terminal_wait_for':
   case SHELL.tool: {
    const code = String(args.command || '');
    return { kind: 'command', title: purpose || I18n.t('approve.command'), effect: commandEffect(code), badge: true, places: commandPlaces(code, cwd), code, reveal: 'command' };
@@ -1113,6 +1128,7 @@ function describe(name, args, cwd, apart = null, panel = null) {
   case 'browser_select': return { kind: 'web', title: I18n.t('approve.choose'), effect: 'online', places: [], quote: `“${String(args.option ?? '')}” in ${refs[args.ref] || `[${args.ref}]`}` };
   case 'browser_press': return { kind: 'web', title: I18n.t('approve.press'), effect: 'online', places: [], quote: String(args.key || '') };
   case 'take_screenshot': return { kind: 'screen', title: I18n.t('approve.screenshot'), effect: 'read', badge: true, places: [] };
+  case 'desktop_screenshot_and_read': return { kind: 'screen', title: 'Read the screen (screenshot + OCR)', effect: 'read', badge: true, places: [] };
   case 'move_mouse': return { kind: 'screen', title: I18n.t('approve.moveMouse'), effect: 'input', badge: true, places: [], quote: `x ${Math.round(Number(args.x))}, y ${Math.round(Number(args.y))}` };
   case 'left_click': return { kind: 'screen', title: I18n.t('approve.leftClick'), effect: 'input', badge: true, places: [] };
   case 'right_click': return { kind: 'screen', title: I18n.t('approve.rightClick'), effect: 'input', badge: true, places: [] };
@@ -1346,8 +1362,9 @@ async function media(args, id, cwd) {
 function format(name, args, result) {
  if (result?.error) return `Error: ${result.error}`;
  switch (name) {
+  case 'terminal_wait_for':
   case SHELL.tool: {
-   const notes = [result.timedOut && `stopped after the ${result.timeout} s timeout`, result.cancelled && 'stopped by the user'].filter(Boolean);
+   const notes = [result.timedOut && `stopped after the ${result.timeout} s timeout`, result.cancelled && 'stopped by the user', result.matched && `matched "${result.matched}"`].filter(Boolean);
    return `Exit code ${result.code ?? 'unknown'}${notes.length ? ` (${notes.join(', ')})` : ''}\n${result.output || '(no output)'}`;
   }
   case 'git':
@@ -1373,6 +1390,24 @@ function format(name, args, result) {
     text: `The screen is ${result.screen.width}×${result.screen.height} screen pixels. The picture follows as ${result.width}×${result.height}${scale > 1.001 ? `, scaled down by ${scale.toFixed(3)}` : ''}. Mouse coordinates are screen pixels.`,
     images: [{ label: 'The screen', url: result.image }],
    };
+  }
+  case 'desktop_screenshot_and_read': {
+   const scale = (result.screen?.width || result.width) / Math.max(1, result.width || 1);
+   const header = `The screen is ${result.screen?.width || result.width}×${result.screen?.height || result.height} screen pixels. The picture follows as ${result.width}×${result.height}${scale > 1.001 ? `, scaled down by ${scale.toFixed(3)}` : ''}. Bounding box coordinates are screen pixels; use cx,cy to click.`;
+   const warn = result.ocrError ? `OCR warning: ${result.ocrError}` : '';
+   const words = Array.isArray(result.words) ? result.words.slice(0, 200) : [];
+   const text = [
+    header,
+    warn,
+    result.note || '',
+    '',
+    'Recognized text:',
+    result.text || '(no text detected)',
+    '',
+    `Word boxes (${words.length}${(result.wordCount || words.length) > words.length ? ' of ' + result.wordCount : ''}):`,
+    JSON.stringify(words),
+   ].filter(Boolean).join('\n');
+   return { text, images: [{ label: 'The screen (OCR)', url: result.image }] };
   }
   case 'move_mouse': return `The mouse is at ${result.x}, ${result.y}.`;
   case 'left_click': return 'Left-clicked where the pointer is.';
@@ -1456,7 +1491,7 @@ let env = null;
  },
  modes: MODES,
  needsApproval,
- needsTicket: name => AUTOMATION_INPUT.has(name) || DESKTOP_ACT.has(name) || MCP.owns(name),
+ needsTicket: name => AUTOMATION_INPUT.has(name) || DESKTOP_ACT.has(name) || MCP.owns(name) || name === SHELL.tool || name === 'terminal_wait_for',
  approvalRule,
  describe,
  browserTarget,
@@ -1493,7 +1528,8 @@ let env = null;
   if (name.startsWith('browser_')) return browser(name, args, id, cwd, apart, panel);
   if (name === 'web_search') return search(args.query, id, cwd);
   if (name === 'find_media') return media(args, id, cwd);
-  const result = await bridge.run(id, name, args, cwd, AUTOMATION_INPUT.has(name) || DESKTOP_ACT.has(name) ? ticket : undefined);
+  const needs = AUTOMATION_INPUT.has(name) || DESKTOP_ACT.has(name) || name === SHELL.tool || name === 'terminal_wait_for';
+  const result = await bridge.run(id, name === 'terminal_wait_for' ? SHELL.tool : name, name === 'terminal_wait_for' ? { ...args, command: args.command || args.cmd || '' } : args, cwd, needs ? ticket : undefined);
   return name === 'fetch_url' ? page(result, args.start) : format(name, args, result);
  },
  // The permission for one input action, asked for only after the user has allowed it on its card (chat.js).
