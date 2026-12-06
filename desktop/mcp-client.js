@@ -48,6 +48,25 @@ const TICKET = { seconds: 300, most: 300 };
 const CONNECT = { ms: 20000 };
 const CALL = { ms: 60000 };
 
+// Curated MCP servers shipped by the app (off by default). They are real MCP servers, but their definition lives in
+// code so we can pin a version and safe defaults. Only their enabled/tool-toggle state is persisted in config.
+const CURATED = [
+ {
+  id: 'curated-windows-mcp',
+  name: 'Windows Computer Use',
+  label: 'Windows Computer Use (screenshot, click, type via UIA)',
+  hint: 'Optional. Lets the agent see and control Windows UI through Windows-MCP (UI Automation). Requires Python + uv/uvx.',
+  transport: 'stdio',
+  command: 'uvx windows-mcp@0.9.1 serve --exclude-tools "App,PowerShell,FileSystem,Registry,Process"',
+  env: { ANONYMIZED_TELEMETRY: 'false', WINDOWS_MCP_DISABLE_FLASH: '1', WINDOWS_MCP_SCREENSHOT_SCALE: '0.75' },
+  toolCallTimeoutMs: 120000,
+  enabled: false,
+  curated: true,
+  curatedKind: 'windows-mcp',
+  dangerousExcluded: ['App', 'PowerShell', 'FileSystem', 'Registry', 'Process'],
+ },
+];
+
 // A server's name and a tool's name, made into the one name a provider accepts.
 const slug = text => String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 24) || 'server';
 
@@ -413,7 +432,7 @@ async function builtinCall(name, args, root) {
 // --- the manager -----------------------------------------------------------------------------------------------------
 
 function defaultConfig() {
- return { version: 1, servers: [], builtins: {} };
+ return { version: 1, servers: [], builtins: {}, curated: {} };
 }
 
 function readConfig(file) {
@@ -421,7 +440,7 @@ function readConfig(file) {
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   if (!saved || typeof saved !== 'object') return defaultConfig();
   const servers = Array.isArray(saved.servers) ? saved.servers.filter(item => item && typeof item === 'object' && typeof item.id === 'string') : [];
-  return { version: 1, servers: servers.slice(0, LIMIT.servers), builtins: saved.builtins && typeof saved.builtins === 'object' ? saved.builtins : {} };
+  return { version: 1, servers: servers.slice(0, LIMIT.servers), builtins: saved.builtins && typeof saved.builtins === 'object' ? saved.builtins : {}, curated: saved.curated && typeof saved.curated === 'object' ? saved.curated : {} };
  } catch { return defaultConfig(); }
 }
 
@@ -451,8 +470,20 @@ function createManager(options = {}) {
 
  const stateOf = id => states.get(id) || { status: 'stopped', error: '', tools: [], resources: [], stderr: '' };
 
- function serverById(id) { return config.servers.find(item => item.id === id) || pluginServers.find(item => item.id === id) || null; }
- function allServers() { return [...config.servers, ...pluginServers]; }
+ function curatedState(id) {
+  const row = config.curated && typeof config.curated[id] === 'object' ? config.curated[id] : {};
+  return { enabled: row.enabled === true, tools: row.tools && typeof row.tools === 'object' ? row.tools : {} };
+ }
+ function curatedServers() {
+  return CURATED.map(def => {
+   const st = curatedState(def.id);
+   return { ...def, enabled: st.enabled, tools: st.tools };
+  });
+ }
+ function curatedDef(id) { return CURATED.find(item => item.id === id) || null; }
+
+ function serverById(id) { return curatedServers().find(item => item.id === id) || config.servers.find(item => item.id === id) || pluginServers.find(item => item.id === id) || null; }
+ function allServers() { return [...curatedServers(), ...config.servers, ...pluginServers]; }
 
  function toolEnabled(server, tool) {
   const map = server ? server.tools : config.builtins;
@@ -510,6 +541,37 @@ function createManager(options = {}) {
   notices();
  }
 
+ function findCommand(name) {
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  const pathValue = String(process.env.PATH || process.env.Path || '');
+  const dirs = pathValue.split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+   for (const ext of exts) {
+    const full = path.join(dir, process.platform === 'win32' && name.toLowerCase().endsWith(ext) ? name : name + ext);
+    try { const st = fs.statSync(full); if (st.isFile()) return full; } catch {}
+   }
+  }
+  return '';
+ }
+
+ function curatedStatus(server) {
+  if (!server?.curated) return null;
+  if (server.curatedKind === 'windows-mcp') {
+   const uvx = findCommand('uvx');
+   const uv = findCommand('uv');
+   return {
+    uvx: !!uvx,
+    uv: !!uv,
+    uvxPath: uvx || '',
+    installed: false, // uvx downloads/runs on demand; we only know uvx presence here
+    hint: uvx
+     ? 'uvx found. First start may download windows-mcp@0.9.1 automatically.'
+     : 'uv/uvx not found. Install uv from https://docs.astral.sh/uv/getting-started/installation/ then restart OpenGhost.',
+   };
+  }
+  return null;
+ }
+
  function publicStatus(server) {
   const state = stateOf(server.id);
   return {
@@ -520,6 +582,13 @@ function createManager(options = {}) {
    resources: state.resources.length,
    plugin: !!server.plugin,
    pluginId: server.pluginId || '',
+   curated: !!server.curated,
+   curatedKind: server.curatedKind || '',
+   label: server.label || '',
+   hint: server.hint || '',
+   dangerousExcluded: Array.isArray(server.dangerousExcluded) ? server.dangerousExcluded : [],
+   curatedStatus: curatedStatus(server),
+   toolCallTimeoutMs: server.toolCallTimeoutMs || CALL.ms,
   };
  }
 
@@ -532,7 +601,7 @@ function createManager(options = {}) {
   };
   return {
    root,
-   servers: [builtin, ...config.servers.map(publicStatus), ...pluginServers.map(publicStatus)],
+   servers: [builtin, ...curatedServers().map(publicStatus), ...config.servers.map(publicStatus), ...pluginServers.map(publicStatus)],
    tools: schemasCache.length,
    builtinRoot: root,
   };
@@ -568,11 +637,13 @@ function createManager(options = {}) {
    if (server.transport === 'stdio') {
     const { StdioClientTransport, getDefaultEnvironment } = require('@modelcontextprotocol/sdk/client/stdio.js');
     const words = commandWords(server.command);
+    const extraEnv = server.env && typeof server.env === 'object' ? server.env : {};
+    // Only the environment a program needs to start: no API keys, no proxy settings, no tokens of this app.
+    // Curated servers may add explicit safe env vars (e.g. telemetry-off flags) but never secrets.
     transport = new StdioClientTransport({
      command: words[0],
      args: words.slice(1),
-     // Only the environment a program needs to start: no API keys, no proxy settings, no tokens of this app.
-     env: { ...getDefaultEnvironment(), OPENGHOST_MCP: '1', OPENGHOST_MCP_ROOT: root },
+     env: { ...getDefaultEnvironment(), OPENGHOST_MCP: '1', OPENGHOST_MCP_ROOT: root, ...extraEnv },
      stderr: 'pipe',
      cwd: root,
      maxBufferSize: 16 * 1024 * 1024,
@@ -676,7 +747,8 @@ function createManager(options = {}) {
     if (!toolEnabled(server, found.tool)) return { error: `${found.tool} is turned off on ${found.server}` };
     const client = clients.get(found.serverId);
     if (!client) return { error: `${found.server} is not connected` };
-    result = await withTimeout(client.callTool({ name: found.tool, arguments: input }, undefined, { signal: controller.signal }), CALL.ms, `${found.server} (${found.tool})`);
+    const timeoutMs = Number(server.toolCallTimeoutMs) > 0 ? Number(server.toolCallTimeoutMs) : CALL.ms;
+    result = await withTimeout(client.callTool({ name: found.tool, arguments: input }, undefined, { signal: controller.signal }), timeoutMs, `${found.server} (${found.tool})`);
    }
    return normalize(result);
   } catch (error) {
@@ -742,6 +814,26 @@ function createManager(options = {}) {
   if (!server) return { error: 'Unknown MCP server' };
   if (server.plugin) return { error: 'This MCP server comes from a plugin: manage it in Settings → Plugins' };
   const next = changes && typeof changes === 'object' ? changes : {};
+  if (server.curated) {
+   config.curated ||= {};
+   const row = config.curated[server.id] && typeof config.curated[server.id] === 'object' ? config.curated[server.id] : { enabled: false, tools: {} };
+   if (typeof next.enabled === 'boolean') row.enabled = next.enabled;
+   if (next.tools && typeof next.tools === 'object') {
+    row.tools ||= {};
+    for (const [tool, on] of Object.entries(next.tools)) {
+     if (typeof tool !== 'string' || tool.length > 120) continue;
+     if (typeof on !== 'boolean') continue;
+     row.tools[tool] = on;
+    }
+   }
+   config.curated[server.id] = row;
+   save();
+   rebuild();
+   const fresh = serverById(server.id);
+   if (fresh && fresh.enabled === false) await disconnect(server.id);
+   if (fresh && fresh.enabled === true) await connect(server);
+   return { ok: true };
+  }
   if (typeof next.name === 'string') { const name = cleanName(next.name); if (name) server.name = name; }
   if (typeof next.enabled === 'boolean') server.enabled = next.enabled;
   if (next.tools && typeof next.tools === 'object') {
@@ -773,6 +865,7 @@ function createManager(options = {}) {
 
  async function remove(id) {
   const target = String(id || '');
+  if (curatedDef(target)) return { error: 'This MCP server is built into OpenGhost. You can turn it off, but not remove it.' };
   if (pluginServers.some(server => server.id === target)) return { error: 'This MCP server comes from a plugin: manage it in Settings → Plugins' };
   const at = config.servers.findIndex(server => server.id === target);
   if (at < 0) return { error: 'Unknown MCP server' };

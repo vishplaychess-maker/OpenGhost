@@ -95,26 +95,34 @@ class McpSettings {
   const id = escapeHtml(server.id);
   const busy = this.busy.get(server.id);
   const status = server.builtin ? 'builtin' : (STATUS[server.status] ? server.status : 'stopped');
-  const label = server.plugin ? t('settings.mcp.plugin') : server.builtin ? t('settings.mcp.alwaysOn') : t(STATUS[status] || STATUS.stopped);
+  const label = server.plugin ? t('settings.mcp.plugin') : server.builtin ? t('settings.mcp.alwaysOn') : server.curated ? 'Curated (optional)' : t(STATUS[status] || STATUS.stopped);
   const tools = Array.isArray(server.tools) ? server.tools : [];
   const error = server.error ? `<p class="mcp-error">${escapeHtml(server.error)}</p>` : '';
-  const detail = server.builtin ? t('settings.mcp.builtinDetail') : server.transport === 'stdio' ? server.command : server.url;
+  const detail = server.builtin ? t('settings.mcp.builtinDetail') : (server.curated ? (server.label || server.command) : (server.transport === 'stdio' ? server.command : server.url));
   const managed = !!server.plugin;
+  const curated = !!server.curated;
   const toggle = (server.builtin || managed) ? '' : `<button type="button" class="memory-switch" role="switch" data-act="enabled" aria-checked="${server.enabled ? 'true' : 'false'}" aria-label="${escapeHtml(t('settings.mcp.enable'))}"><span class="memory-switch-knob"></span></button>`;
   const actions = (server.builtin || managed) ? '' : `
    <button type="button" class="settings-button" data-act="reconnect"${busy ? ' disabled' : ''}>${escapeHtml(busy || t('settings.mcp.reconnect'))}</button>
-   <button type="button" class="settings-button mcp-remove" data-act="remove"${busy ? ' disabled' : ''}>${escapeHtml(t('settings.mcp.remove'))}</button>`;
+   ${curated ? '' : `<button type="button" class="settings-button mcp-remove" data-act="remove"${busy ? ' disabled' : ''}>${escapeHtml(t('settings.mcp.remove'))}</button>`}`;
+  const uv = server.curatedStatus;
+  const uvLine = curated && uv ? `<p class="mcp-meta">${uv.uvx ? '✅ uvx detected' : '⚠️ uv/uvx not found'} · ${escapeHtml(uv.hint || '')}</p>` : '';
+  const warn = curated && Array.isArray(server.dangerousExcluded) && server.dangerousExcluded.length
+   ? `<p class="mcp-meta">Dangerous tools excluded by default: ${escapeHtml(server.dangerousExcluded.join(', '))}. Per-tool switches control exposed tools; all MCP tool calls still require approval.</p>`
+   : '';
   return `
-   <article class="mcp-item${server.enabled ? '' : ' is-off'}" data-id="${id}" data-builtin="${server.builtin ? 'true' : 'false'}" data-plugin="${managed ? 'true' : 'false'}">
+   <article class="mcp-item${server.enabled ? '' : ' is-off'}" data-id="${id}" data-builtin="${server.builtin ? 'true' : 'false'}" data-plugin="${managed ? 'true' : 'false'}" data-curated="${curated ? 'true' : 'false'}">
     <div class="mcp-item-head">
      <div class="mcp-item-text">
       <div class="mcp-item-title"><span class="mcp-dot is-${status}" aria-hidden="true"></span><h4>${escapeHtml(server.name)}</h4><span class="mcp-badge">${escapeHtml(label)}</span></div>
       <p class="mcp-meta">${escapeHtml(t(TRANSPORT[server.transport] || TRANSPORT.stdio))}${detail ? ` · ${escapeHtml(detail)}` : ''} · ${escapeHtml(t('settings.mcp.toolCount', { n: tools.length }))}${managed ? ` · ${escapeHtml(t('settings.mcp.pluginHint'))}` : ''}</p>
+      ${uvLine}
+      ${warn}
      </div>
      <div class="mcp-item-actions">${toggle}${actions}</div>
     </div>
     ${error}
-    <div class="mcp-tools">${tools.length ? tools.map(tool => this.tool(server, tool)).join('') : `<p class="mcp-empty">${escapeHtml(t('settings.mcp.noTools'))}</p>`}</div>
+    <div class="mcp-tools">${tools.length ? tools.map(tool => this.tool(server, tool)).join('') : `<p class="mcp-empty">${escapeHtml(curated && !server.enabled ? 'Enable this server to connect and discover its tools.' : t('settings.mcp.noTools'))}</p>`}</div>
    </article>`;
  }
 
@@ -136,8 +144,14 @@ class McpSettings {
   const id = item.dataset.id, builtin = item.dataset.builtin === 'true';
   const tool = button.dataset.tool;
   if (tool) {
-   const found = this.view?.servers.find(server => server.id === id)?.tools.find(entry => entry.name === tool);
+   const server = this.view?.servers.find(server => server.id === id);
+   const found = server?.tools.find(entry => entry.name === tool);
    if (!found) return;
+   if (!found.enabled) {
+    const lower = String(tool).toLowerCase();
+    const dangerous = ['registry', 'process', 'powershell', 'shell', 'app', 'filesystem', 'file_system', 'exec', 'command'].some(word => lower.includes(word));
+    if (dangerous && !window.confirm(`Enable "${tool}"? This tool can make sensitive system changes. Every call will still require approval, but only enable it if you understand the risk.`)) return;
+   }
    button.disabled = true;
    const answer = builtin ? await this.bridge.builtin({ [tool]: !found.enabled }) : await this.bridge.update(id, { tools: { [tool]: !found.enabled } });
    button.disabled = false;
