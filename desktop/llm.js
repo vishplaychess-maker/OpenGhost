@@ -27,13 +27,14 @@ const ModelUXAI = require('./modeluxai');
 const CanTrust = require('./cantrust');
 const SandBase = require('./sandbase');
 const Groq = require('./groq');
+const SubQ = require('./subq');
 const OpenCode = require('./opencode');
 const Copilot = require('./copilot');
 const Local = require('./local');
 const Prices = require('./prices');
 
 const runs = new Map();
-const ENGINES = { openai: OpenAI, chatgpt: OpenAI, grok: OpenAI, anthropic: Claude, openrouter: OpenRouter, 'opencode-go': OpenCode, opencode: OpenCode, copilot: Copilot, nvidia: Nvidia, gemini: Gemini, venice: Venice, iteracompute: IteraCompute, zro: Zro, infron: Infron, tokenharbor: TokenHarbor, yeta: Yeta, wusrouter: WusRouter, coarena: Coarena, nararouter: NaraRouter, crowllm: CrowLLM, refuseless: Refuseless, '100milionseek': MillionSeek, modeluxai: ModelUXAI, cantrust: CanTrust, sandbase: SandBase, groq: Groq, local: Local, custom: Local };
+const ENGINES = { openai: OpenAI, chatgpt: OpenAI, grok: OpenAI, anthropic: Claude, openrouter: OpenRouter, 'opencode-go': OpenCode, opencode: OpenCode, copilot: Copilot, nvidia: Nvidia, gemini: Gemini, venice: Venice, iteracompute: IteraCompute, zro: Zro, infron: Infron, tokenharbor: TokenHarbor, yeta: Yeta, wusrouter: WusRouter, coarena: Coarena, nararouter: NaraRouter, crowllm: CrowLLM, refuseless: Refuseless, '100milionseek': MillionSeek, modeluxai: ModelUXAI, cantrust: CanTrust, sandbase: SandBase, groq: Groq, subq: SubQ, local: Local, custom: Local };
 // The providers whose plan pays for the models, reached by a sign-in rather than a key.
 const AUTH = { chatgpt: ChatGPT, grok: Grok };
 const PROVIDERS = new Set(Object.keys(ENGINES));
