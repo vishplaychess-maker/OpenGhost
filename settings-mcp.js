@@ -106,7 +106,11 @@ class McpSettings {
    <button type="button" class="settings-button" data-act="reconnect"${busy ? ' disabled' : ''}>${escapeHtml(busy || t('settings.mcp.reconnect'))}</button>
    ${curated ? '' : `<button type="button" class="settings-button mcp-remove" data-act="remove"${busy ? ' disabled' : ''}>${escapeHtml(t('settings.mcp.remove'))}</button>`}`;
   const uv = server.curatedStatus;
-  const uvLine = curated && uv ? `<p class="mcp-meta">${uv.uvx ? '✅ uvx detected' : '⚠️ uv/uvx not found'} · ${escapeHtml(uv.hint || '')}</p>` : '';
+  const uvLine = curated && uv && uv.uvx !== undefined ? `<p class="mcp-meta">${uv.uvx ? '✅ uvx detected' : '⚠️ uv/uvx not found'} · ${escapeHtml(uv.hint || '')}</p>` : '';
+  const pwLine = curated && uv && uv.npx !== undefined ? `<p class="mcp-meta">${uv.npx ? '✅ npx detected' : '⚠️ npx not found'} · ${uv.chrome || uv.edge ? '✅ Chrome/Edge present' : '⚠️ no Chrome/Edge found'} · ${escapeHtml(uv.hint || '')}</p>` : '';
+  const browserWarn = curated && Array.isArray(server.blockedHosts) && server.blockedHosts.length
+   ? `<p class="mcp-meta">Sandbox browser: its own in-memory profile (no your cookies) - connecting your real Chrome is a future explicit opt-in, not wired here. Broker/trading sites are blocked (${escapeHtml(server.blockedHosts.slice(0, 4).join(', '))} and others): Browser Use will not navigate, click or type there, so no trade can be placed through it. JS-eval tools (browser_evaluate, browser_run_code) start off; all tool calls still require approval.</p>`
+   : '';
   const warn = curated && Array.isArray(server.dangerousExcluded) && server.dangerousExcluded.length
    ? `<p class="mcp-meta">Dangerous tools excluded by default: ${escapeHtml(server.dangerousExcluded.join(', '))}. Per-tool switches control exposed tools; all MCP tool calls still require approval.</p>`
    : '';
@@ -117,7 +121,9 @@ class McpSettings {
       <div class="mcp-item-title"><span class="mcp-dot is-${status}" aria-hidden="true"></span><h4>${escapeHtml(server.name)}</h4><span class="mcp-badge">${escapeHtml(label)}</span></div>
       <p class="mcp-meta">${escapeHtml(t(TRANSPORT[server.transport] || TRANSPORT.stdio))}${detail ? ` · ${escapeHtml(detail)}` : ''} · ${escapeHtml(t('settings.mcp.toolCount', { n: tools.length }))}${managed ? ` · ${escapeHtml(t('settings.mcp.pluginHint'))}` : ''}</p>
       ${uvLine}
+      ${pwLine}
       ${warn}
+      ${browserWarn}
      </div>
      <div class="mcp-item-actions">${toggle}${actions}</div>
     </div>
@@ -149,7 +155,7 @@ class McpSettings {
    if (!found) return;
    if (!found.enabled) {
     const lower = String(tool).toLowerCase();
-    const dangerous = ['registry', 'process', 'powershell', 'shell', 'app', 'filesystem', 'file_system', 'exec', 'command'].some(word => lower.includes(word));
+    const dangerous = ['registry', 'process', 'powershell', 'shell', 'app', 'filesystem', 'file_system', 'exec', 'command', 'evaluate', 'run_code'].some(word => lower.includes(word));
     if (dangerous && !window.confirm(`Enable "${tool}"? This tool can make sensitive system changes. Every call will still require approval, but only enable it if you understand the risk.`)) return;
    }
    button.disabled = true;

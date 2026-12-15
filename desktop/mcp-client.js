@@ -48,6 +48,39 @@ const TICKET = { seconds: 300, most: 300 };
 const CONNECT = { ms: 20000 };
 const CALL = { ms: 60000 };
 
+// Broker and trading-execution sites Browser Use will not touch. The pinned Playwright server is also given the
+// same list through --blocked-origins (its own caveat: that flag is no security boundary and ignores redirects),
+// so the refusal that counts is also made here, at dispatch, before any ticket is spent: a navigate, click or
+// type aimed at one of these hosts never reaches the browser.
+const BROKER_HOSTS = ['xm.com', 'xmglobal.com', 'fxtm.com', 'forextime.com', 'hotforex.com', 'avatrade.com', 'fxcm.com', 'markets.com', 'plus500.com', 'etoro.com', 'iqoption.com', 'olymptrade.com', 'icmarkets.com', 'pepperstone.com'];
+const PLAYWRIGHT_BLOCKED = BROKER_HOSTS.map(host => `https://${host};https://*.${host}`).join(';');
+
+function blockedHostOf(value) {
+ try { return new URL(String(value)).hostname.toLowerCase(); }
+ catch {
+  const match = /^[\w-]+(\.[\w-]+)+/.exec(String(value || '').trim());
+  return match ? match[0].toLowerCase() : '';
+ }
+}
+
+function isBlockedHost(host) {
+ const name = String(host || '').trim().toLowerCase().replace(/\.$/, '');
+ return !!name && BROKER_HOSTS.some(domain => name === domain || name.endsWith('.' + domain));
+}
+
+function blockedInArgs(args) {
+ if (!args || typeof args !== 'object') return '';
+ for (const key of ['url', 'href', 'target']) {
+  const value = args[key];
+  if (typeof value !== 'string') continue;
+  const host = blockedHostOf(value);
+  if (host && isBlockedHost(host)) return host;
+ }
+ return '';
+}
+
+const isBrowserTool = name => /^mcp__browser(_use)?__/i.test(String(name || ''));
+const brokerRefusal = host => `Blocked: ${host} is a broker/trading site. Browser Use will not navigate, click or type on broker domains, so no trade can be placed through it.`;
 // Curated MCP servers shipped by the app (off by default). They are real MCP servers, but their definition lives in
 // code so we can pin a version and safe defaults. Only their enabled/tool-toggle state is persisted in config.
 const CURATED = [
@@ -64,6 +97,24 @@ const CURATED = [
   curated: true,
   curatedKind: 'windows-mcp',
   dangerousExcluded: ['App', 'PowerShell', 'FileSystem', 'Registry', 'Process'],
+ },
+ {
+  // Browser Use: Microsoft's Playwright MCP server, pinned. --isolated keeps its browser profile in memory, so
+  // it starts with no cookies and saves none - its own sandbox browser, never the person's Chrome profile. The
+  // extension/CDP path back to a real browser is deliberately not wired: it is a future, explicit opt-in.
+  id: 'curated-playwright-mcp',
+  name: 'Browser Use',
+  label: 'Browser Use (Playwright sandbox browser: navigate, click, type, snapshot, screenshot)',
+  hint: 'Runs Playwright\'s own sandbox browser (in-memory profile, no your cookies). Requires Node/npx; first start may download the pinned browser.',
+  transport: 'stdio',
+  command: `npx -y @playwright/mcp@0.0.87 --isolated --blocked-origins "${PLAYWRIGHT_BLOCKED}"`,
+  env: { PLAYWRIGHT_MCP_TELEMETRY: '0' },
+  toolCallTimeoutMs: 120000,
+  enabled: false,
+  curated: true,
+  curatedKind: 'playwright',
+  defaultToolsOff: ['browser_evaluate', 'browser_run_code', 'browser_run_code_unsafe'],
+  blockedHosts: BROKER_HOSTS,
  },
 ];
 
@@ -477,7 +528,10 @@ function createManager(options = {}) {
  function curatedServers() {
   return CURATED.map(def => {
    const st = curatedState(def.id);
-   return { ...def, enabled: st.enabled, tools: st.tools };
+   // A curated server may name tools that start off (Browser Use's JS-eval tools): off unless the person has
+   // turned that exact tool on, which their saved toggle then says.
+   const tools = { ...Object.fromEntries((def.defaultToolsOff || []).map(tool => [tool, false])), ...st.tools };
+   return { ...def, enabled: st.enabled, tools };
   });
  }
  function curatedDef(id) { return CURATED.find(item => item.id === id) || null; }
@@ -569,6 +623,20 @@ function createManager(options = {}) {
      : 'uv/uvx not found. Install uv from https://docs.astral.sh/uv/getting-started/installation/ then restart OpenGhost.',
    };
   }
+  if (server.curatedKind === 'playwright') {
+   const npx = findCommand('npx');
+   const chromeExe = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'];
+   const edgeExe = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'];
+   return {
+    npx: !!npx,
+    npxPath: npx || '',
+    chrome: chromeExe.some(exe => fs.existsSync(exe)) || !!findCommand('chrome'),
+    edge: edgeExe.some(exe => fs.existsSync(exe)) || !!findCommand('msedge'),
+    hint: npx
+     ? 'npx found. First start may download @playwright/mcp@0.0.87 and its browser.'
+     : 'npx not found. Install Node.js, then restart OpenGhost.',
+   };
+  }
   return null;
  }
 
@@ -587,6 +655,7 @@ function createManager(options = {}) {
    label: server.label || '',
    hint: server.hint || '',
    dangerousExcluded: Array.isArray(server.dangerousExcluded) ? server.dangerousExcluded : [],
+   blockedHosts: Array.isArray(server.blockedHosts) ? server.blockedHosts : [],
    curatedStatus: curatedStatus(server),
    toolCallTimeoutMs: server.toolCallTimeoutMs || CALL.ms,
   };
@@ -706,6 +775,7 @@ function createManager(options = {}) {
  }
 
  function authorize(name, args, sender) {
+  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; }
   if (!index.has(name)) return { error: `Unknown MCP tool ${name}` };
   prune();
   const ticket = crypto.randomBytes(24).toString('hex');
@@ -729,6 +799,8 @@ function createManager(options = {}) {
  // --- calling --------------------------------------------------------------------------------------------------------
 
  async function call(id, name, args, ticket, sender) {
+  // Broker domains are refused at dispatch, before the ticket is spent, connected or not.
+  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; }
   const refusal = consume(name, args, ticket, sender);
   if (refusal) return { error: refusal.replace(/^Error:\s*/, '') };
   const found = target(name);
@@ -976,5 +1048,5 @@ function stop() {
 }
 
 module.exports = {
- setup, get, stop, createManager, ROOT, BUILTINS, commandWords, readOnlySql, inside, parseSearch, normalize, slug,
+ setup, get, stop, createManager, ROOT, BUILTINS, CURATED, BROKER_HOSTS, blockedHostOf, isBlockedHost, blockedInArgs, commandWords, readOnlySql, inside, parseSearch, normalize, slug,
 };
