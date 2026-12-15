@@ -273,6 +273,8 @@ contextBridge.exposeInMainWorld('openghost', {
   update: (id, changes) => ipcRenderer.invoke('mcp:update', id, changes),
   remove: id => ipcRenderer.invoke('mcp:remove', id),
   builtin: tools => ipcRenderer.invoke('mcp:builtin', tools),
+  // Write mode (Extension Mode only): memory-only, per-domain; the answer is the session's new state.
+  write: input => ipcRenderer.invoke('mcp:write', input),
   reconnect: id => ipcRenderer.invoke('mcp:reconnect', id),
   authorize: (name, args) => ipcRenderer.invoke('mcp:authorize', name, args),
   call: (id, name, args, ticket) => ipcRenderer.invoke('mcp:call', id, name, args, ticket),

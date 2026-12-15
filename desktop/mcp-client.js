@@ -106,6 +106,48 @@ function extensionRefusalFor(name, on) {
  return EXTENSION_BLOCKED.has(suffix) ? EXTENSION_READ_ONLY : '';
 }
 
+// Write mode: Extension Mode's deliberate, per-domain opt-in. It lives only in memory - never in servers.json - so
+// a restart is read-only again. A page-changing action needs write mode on, Extension Mode on, and the page's
+// domain in the session allowlist; brokers, broker-shaped hosts and TradingView are refused whatever the person
+// adds, and the ticket gate still asks for every single write. Evaluate/close/resize stay blocked in every mode.
+const WRITE_BROKER_MESSAGE = 'Broker domains cannot be added to write allowlist';
+const WRITE_ALWAYS_BLOCKED = new Set(['browser_evaluate', 'browser_run_code', 'browser_run_code_unsafe', 'browser_close', 'browser_resize', 'browser_emulate_media']);
+const writeAllowlistMessage = host => `Write mode: domain ${host || '(unknown page)'} is not in write allowlist. Add it in Settings → Browser Use first.`;
+
+function normalizeWriteDomain(value) {
+ let text = String(value || '').trim().toLowerCase();
+ text = text.replace(/^[a-z]+:\/\//, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '').replace(/^\.+/, '').replace(/\.$/, '');
+ return text.startsWith('www.') ? text.slice(4) : text;
+}
+
+function validWriteDomain(domain) {
+ return !!domain && domain.length <= 253 && /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(domain);
+}
+
+// The design's *.broker.* / *.trading.* / *.forex.* net: any label spelled that way is broker territory.
+function isBrokerShapedHost(host) {
+ return String(host || '').toLowerCase().replace(/\.$/, '').split('.').some(label => label === 'broker' || label === 'trading' || label === 'forex');
+}
+
+function isWriteAllowlistedHost(host, domains) {
+ const name = normalizeWriteDomain(host) || String(host || '').trim().toLowerCase().replace(/\.$/, '');
+ return Array.isArray(domains) && !!name && domains.some(domain => name === domain || name.endsWith('.' + domain));
+}
+
+// The one gate for a page-changing call while Extension Mode is on. Reads are never refused here.
+function writeRefusalFor(name, currentHost, state = {}) {
+ if (!state || !state.extension || !isBrowserTool(name)) return '';
+ const suffix = String(name).replace(/^mcp__browser(_use)?__/i, '');
+ if (WRITE_ALWAYS_BLOCKED.has(suffix)) return EXTENSION_READ_ONLY;
+ if (!TV_MUTATING.has(suffix)) return '';
+ if (!state.enabled) return EXTENSION_READ_ONLY;
+ const host = String(currentHost || '').trim().toLowerCase().replace(/\.$/, '');
+ if (host && (isBlockedHost(host) || isBrokerShapedHost(host))) return `Broker domain — writes never allowed on ${host}.`;
+ if (isTradingViewHost(host)) return TV_READ_ONLY;
+ if (!isWriteAllowlistedHost(host, state.domains)) return writeAllowlistMessage(host);
+ return '';
+}
+
 function tvRefusalFor(name, args, currentHost) {
  if (!isBrowserTool(name)) return '';
  const suffix = String(name).replace(/^mcp__browser(_use)?__/i, '');
@@ -133,8 +175,9 @@ const CURATED = [
  },
  {
   // Browser Use: Microsoft's Playwright MCP server, pinned. --isolated keeps its browser profile in memory, so
-  // it starts with no cookies and saves none - its own sandbox browser, never the person's Chrome profile. The
-  // extension/CDP path back to a real browser is deliberately not wired: it is a future, explicit opt-in.
+  // it starts with no cookies and saves none - its own sandbox browser, never the person's Chrome profile. With
+  // Extension Mode the same pinned server runs --extension against the person's real browser, read-only unless
+  // Write Mode is on for that domain (see writeRefusalFor).
   id: 'curated-playwright-mcp',
   name: 'Browser Use',
   label: 'Browser Use (Playwright sandbox browser: navigate, click, type, snapshot, screenshot)',
@@ -541,6 +584,10 @@ function createManager(options = {}) {
  const onUpdate = typeof options.onUpdate === 'function' ? options.onUpdate : () => {};
  const tickets = new Map();
  let browserPageHost = '';
+ // Write mode: this run only. Neither the switch nor its allowlist is written to servers.json, so a restart
+ // always comes back read-only and the person adds domains again deliberately.
+ let writeMode = false;
+ const writeAllowlist = new Set();
  const clients = new Map();
  const states = new Map();
  const calls = new Map();
@@ -559,6 +606,39 @@ function createManager(options = {}) {
   const row = config.curated && typeof config.curated[id] === 'object' ? config.curated[id] : {};
   return { enabled: row.enabled === true, extension: row.extension === true, tools: row.tools && typeof row.tools === 'object' ? row.tools : {} };
  }
+ function writeState() {
+  return { enabled: writeMode, extension: curatedState('curated-playwright-mcp').extension, domains: [...writeAllowlist].sort(), resetsOnRestart: true };
+ }
+ function setWriteMode(on) {
+  if (on && !curatedState('curated-playwright-mcp').extension) return { error: 'Turn on Extension Mode first: write mode only works in your real browser.', ...writeState() };
+  writeMode = !!on;
+  if (!writeMode) writeAllowlist.clear();
+  return { ok: true, ...writeState() };
+ }
+ function addWriteDomain(value) {
+  const domain = normalizeWriteDomain(value);
+  if (!validWriteDomain(domain)) return { error: 'Enter a domain, such as github.com' };
+  if (isBlockedHost(domain) || isBrokerShapedHost(domain)) return { error: WRITE_BROKER_MESSAGE };
+  if (isTradingViewHost(domain)) return { error: 'TradingView stays read-only: writes are never allowed there.' };
+  writeAllowlist.add(domain);
+  return { ok: true, ...writeState() };
+ }
+ function removeWriteDomain(value) {
+  const domain = normalizeWriteDomain(value);
+  if (domain) writeAllowlist.delete(domain);
+  return { ok: true, ...writeState() };
+ }
+ async function write(input = {}) {
+  if (!input || typeof input !== 'object') return { error: 'No write-mode change given' };
+  if (typeof input.enabled === 'boolean' && input.enabled !== writeMode) {
+   const answer = setWriteMode(input.enabled);
+   if (answer.error) return answer;
+  }
+  if (typeof input.add === 'string') { const answer = addWriteDomain(input.add); if (answer.error) return answer; }
+  if (typeof input.remove === 'string') removeWriteDomain(input.remove);
+  return { ok: true, ...writeState() };
+ }
+
  function curatedServers() {
   return CURATED.map(def => {
    const st = curatedState(def.id);
@@ -708,6 +788,7 @@ function createManager(options = {}) {
   };
   return {
    root,
+   write: writeState(),
    servers: [builtin, ...curatedServers().map(publicStatus), ...config.servers.map(publicStatus), ...pluginServers.map(publicStatus)],
    tools: schemasCache.length,
    builtinRoot: root,
@@ -813,7 +894,7 @@ function createManager(options = {}) {
  }
 
  function authorize(name, args, sender) {
-  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; const ext = extensionRefusalFor(name, curatedState('curated-playwright-mcp').extension); if (ext) return { error: ext }; }
+  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; const gate = writeRefusalFor(name, blockedHostOf(args?.url || args?.href || '') || browserPageHost, writeState()); if (gate) return { error: gate }; }
   if (!index.has(name)) return { error: `Unknown MCP tool ${name}` };
   prune();
   const ticket = crypto.randomBytes(24).toString('hex');
@@ -838,7 +919,7 @@ function createManager(options = {}) {
 
  async function call(id, name, args, ticket, sender) {
   // Broker domains are refused at dispatch, before the ticket is spent, connected or not.
-  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; const ext = extensionRefusalFor(name, curatedState('curated-playwright-mcp').extension); if (ext) return { error: ext }; }
+  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; const gate = writeRefusalFor(name, blockedHostOf(args?.url || args?.href || '') || browserPageHost, writeState()); if (gate) return { error: gate }; }
   const refusal = consume(name, args, ticket, sender);
   if (refusal) return { error: refusal.replace(/^Error:\s*/, '') };
   const found = target(name);
@@ -933,7 +1014,11 @@ function createManager(options = {}) {
    config.curated ||= {};
    const row = config.curated[server.id] && typeof config.curated[server.id] === 'object' ? config.curated[server.id] : { enabled: false, tools: {} };
    if (typeof next.enabled === 'boolean') row.enabled = next.enabled;
-   if (typeof next.extension === 'boolean') row.extension = next.extension;
+   if (typeof next.extension === 'boolean') {
+    row.extension = next.extension;
+    // Write mode only exists on top of Extension Mode; turning it off drops the switch and its domains.
+    if (!row.extension) { writeMode = false; writeAllowlist.clear(); }
+   }
    if (next.tools && typeof next.tools === 'object') {
     row.tools ||= {};
     for (const [tool, on] of Object.entries(next.tools)) {
@@ -1049,7 +1134,7 @@ function createManager(options = {}) {
  return {
   get root() { return root; },
   get configPath() { return configFile; },
-  start, stop, list, rebuild, connect, disconnect, reconnect, add, update, builtinUpdate, remove, call, cancel, authorize, consume, readResource, syncPluginServers,
+  start, stop, list, rebuild, connect, disconnect, reconnect, add, update, builtinUpdate, remove, call, cancel, authorize, consume, readResource, syncPluginServers, write, writeState,
   get schemas() { return schemasCache; },
   get index() { return index; },
   state: stateOf,
@@ -1072,6 +1157,8 @@ function setup(host = {}) {
  ipcMain.handle('mcp:update', (event, id, changes) => fromApp(event) ? shared.update(id, changes) : { error: 'Not allowed' });
  ipcMain.handle('mcp:remove', (event, id) => fromApp(event) ? shared.remove(id) : { error: 'Not allowed' });
  ipcMain.handle('mcp:builtin', (event, tools) => fromApp(event) ? shared.builtinUpdate(tools) : { error: 'Not allowed' });
+ // Write mode is memory-only: the renderer's switch and domain list go to the manager, never to servers.json.
+ ipcMain.handle('mcp:write', (event, input) => fromApp(event) ? shared.write(input) : { error: 'Not allowed' });
  ipcMain.handle('mcp:reconnect', (event, id) => fromApp(event) ? shared.reconnect(id) : { error: 'Not allowed' });
  ipcMain.handle('mcp:authorize', (event, name, args) => fromApp(event) ? shared.authorize(name, args, event.sender.id) : { error: 'Not allowed' });
  ipcMain.handle('mcp:call', (event, id, name, args, ticket) => fromApp(event) ? shared.call(id, name, args, ticket, event.sender.id) : { error: 'Not allowed' });
@@ -1092,5 +1179,5 @@ function stop() {
 }
 
 module.exports = {
- setup, get, stop, createManager, ROOT, BUILTINS, CURATED, BROKER_HOSTS, TRADINGVIEW_HOSTS, TV_READ_ONLY, blockedHostOf, isBlockedHost, blockedInArgs, isTradingViewHost, tvRefusalFor, extensionRefusalFor, EXTENSION_READ_ONLY, commandWords, readOnlySql, inside, parseSearch, normalize, slug,
+ setup, get, stop, createManager, ROOT, BUILTINS, CURATED, BROKER_HOSTS, TRADINGVIEW_HOSTS, TV_READ_ONLY, blockedHostOf, isBlockedHost, blockedInArgs, isTradingViewHost, tvRefusalFor, extensionRefusalFor, writeRefusalFor, normalizeWriteDomain, isBrokerShapedHost, WRITE_BROKER_MESSAGE, EXTENSION_READ_ONLY, commandWords, readOnlySql, inside, parseSearch, normalize, slug,
 };

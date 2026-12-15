@@ -120,7 +120,7 @@ class McpSettings {
   const uvLine = curated && uv && uv.uvx !== undefined ? `<p class="mcp-meta">${uv.uvx ? '✅ uvx detected' : '⚠️ uv/uvx not found'} · ${escapeHtml(uv.hint || '')}</p>` : '';
   const pwLine = curated && uv && uv.npx !== undefined ? `<p class="mcp-meta">${uv.npx ? '✅ npx detected' : '⚠️ npx not found'} · ${uv.chrome || uv.edge ? '✅ Chrome/Edge present' : '⚠️ no Chrome/Edge found'} · ${escapeHtml(uv.hint || '')}</p>` : '';
   const browserWarn = curated && Array.isArray(server.blockedHosts) && server.blockedHosts.length
-   ? `<p class="mcp-meta">Sandbox browser: its own in-memory profile (no your cookies) - connecting your real Chrome is a future explicit opt-in, not wired here. Broker/trading sites are blocked (${escapeHtml(server.blockedHosts.slice(0, 4).join(', '))} and others): Browser Use will not navigate, click or type there, so no trade can be placed through it. JS-eval tools (browser_evaluate, browser_run_code) start off; all tool calls still require approval.</p>`
+   ? `<p class="mcp-meta">Sandbox browser: its own in-memory profile (no your cookies). Extension Mode below connects your real, logged-in Chrome read-only, and Write Mode can allow clicks and typing on domains you add - never on brokers or TradingView. Broker/trading sites are blocked (${escapeHtml(server.blockedHosts.slice(0, 4).join(', '))} and others): Browser Use will not navigate, click or type there, so no trade can be placed through it. JS-eval tools (browser_evaluate, browser_run_code) start off; all tool calls still require approval.</p>`
    : '';
   const warn = curated && Array.isArray(server.dangerousExcluded) && server.dangerousExcluded.length
    ? `<p class="mcp-meta">Dangerous tools excluded by default: ${escapeHtml(server.dangerousExcluded.join(', '))}. Per-tool switches control exposed tools; all MCP tool calls still require approval.</p>`
@@ -141,8 +141,52 @@ class McpSettings {
     ${error}
     <div class="mcp-tools">${tools.length ? tools.map(tool => this.tool(server, tool)).join('') : `<p class="mcp-empty">${escapeHtml(curated && !server.enabled ? 'Enable this server to connect and discover its tools.' : t('settings.mcp.noTools'))}</p>`}</div>
     ${server.curatedKind === 'playwright' ? `<div class="browser-extension" data-browser-extension><div class="mcp-section-head"><h4>Extension Mode</h4>${server.extension ? '<span class="mcp-badge" data-ext-badge>READ-ONLY</span>' : ''}</div><p class="mcp-meta" data-ext-status>${server.extension ? 'Extension mode on — READ-ONLY. Install the Playwright Extension in Chrome or Edge, enable Browser Use, then click the extension icon in that browser to connect it here. Only navigate, snapshot, screenshot, tabs and wait are allowed; clicks and typing are refused.' : 'Off — the sandbox browser above is used. Extension mode connects to your real, logged-in Chrome instead, read-only.'}</p><button type="button" class="settings-button" data-ext-toggle>${server.extension ? 'Turn off Extension Mode' : 'Enable Extension Mode'}</button></div>` : ''}
+    ${server.curatedKind === 'playwright' ? this.writePanel() : ''}
     ${server.curatedKind === 'playwright' ? `<div class="browser-tabs" data-browser-tabs><div class="mcp-section-head"><h4>Browser Tabs</h4><button type="button" class="settings-button" data-btabs-refresh>Refresh</button></div><div data-btabs-list><p class="mcp-empty">Enable Browser Use to list its tabs.</p></div></div>` : ''}
    </article>`;
+ }
+
+ // Write Mode, on top of Extension Mode: off by default, a typed "I UNDERSTAND" to turn it on, domains added
+ // one at a time. It is memory-only in the main process, so the card always says it resets on restart.
+ writePanel() {
+  const write = this.view?.write || { enabled: false, extension: false, domains: [] };
+  const domains = Array.isArray(write.domains) ? write.domains : [];
+  const badge = write.enabled ? '<span class="mcp-badge is-writable" data-write-badge>WRITABLE</span>' : '';
+  const status = write.enabled
+   ? `⚠️ WRITE MODE ACTIVE — ${domains.length ? escapeHtml(domains.join(', ')) : 'no domains yet'}. Every click and type still needs your approval, and write mode resets when OpenGhost restarts.`
+   : write.extension
+    ? 'Off — Extension Mode is on and READ-ONLY. Write mode lets OpenGhost click and type on the domains you add, one approved action at a time.'
+    : 'Off — turn on Extension Mode first; write mode only works in your real, logged-in browser.';
+  const rows = domains.map(domain => `<div class="write-domain" data-write-domain-row="${escapeHtml(domain)}"><span class="write-domain-name">${escapeHtml(domain)}</span><button type="button" class="settings-button mcp-remove" data-write-remove="${escapeHtml(domain)}">Remove</button></div>`).join('');
+  const on = write.enabled ? `
+   <div class="write-domains" data-write-domains>${rows || '<p class="mcp-empty" data-write-empty>No domains yet. Add a site you may write on, such as github.com.</p>'}</div>
+   <div class="write-add"><input class="write-input" type="text" data-write-domain placeholder="github.com" aria-label="Domain to allow writes on" autocomplete="off"><button type="button" class="settings-button" data-write-add>Add Domain</button></div>
+   <p class="mcp-error" data-write-error hidden></p>
+   <p class="mcp-meta">Broker and trading domains, and TradingView, cannot be added. Writes there are refused however the list reads.</p>
+   <button type="button" class="settings-button mcp-remove" data-write-off>Turn off Write Mode</button>` : '';
+  const ask = write.extension && !write.enabled
+   ? '<button type="button" class="settings-button" data-write-request>Enable Write Mode</button>'
+   : (write.enabled ? '' : '<button type="button" class="settings-button" disabled>Enable Write Mode</button>');
+  return `
+   <div class="browser-write" data-browser-write>
+    <div class="mcp-section-head"><h4>Write Mode</h4>${badge}</div>
+    <p class="mcp-meta" data-write-status>${status}</p>
+    ${ask}
+    ${on}
+    <div class="write-confirm" data-write-confirm hidden>
+     <p><strong>Write mode allows OpenGhost to click, type, and interact with your logged-in browser.</strong></p>
+     <p class="mcp-meta">SAFETY RULES:</p>
+     <ul class="write-rules">
+      <li>Broker/trading domains (XM, TradingView order pages, etc.) are NEVER allowed, even in write mode.</li>
+      <li>Every click/type action requires your explicit approval.</li>
+      <li>Write mode resets when you restart OpenGhost.</li>
+     </ul>
+     <label class="write-label" for="write-understand">Type I UNDERSTAND to continue</label>
+     <input class="write-input" id="write-understand" type="text" data-write-input autocomplete="off">
+     <p class="mcp-error" data-write-mistake hidden>Type I UNDERSTAND exactly to continue.</p>
+     <div class="write-confirm-actions"><button type="button" class="settings-button is-primary" data-write-confirm-btn>Enable Write Mode</button><button type="button" class="settings-button" data-write-cancel>Cancel</button></div>
+    </div>
+   </div>`;
  }
 
  tool(server, tool) {
@@ -201,6 +245,36 @@ class McpSettings {
  }
 
  async onClick(event) {
+  const writeButton = event.target.closest('button');
+  if (writeButton && writeButton.closest('[data-browser-write]')) {
+   const panel = this.root.querySelector('[data-write-confirm]');
+   if (writeButton.hasAttribute('data-write-request')) { if (panel) { panel.hidden = false; this.root.querySelector('[data-write-input]')?.focus(); } return; }
+   if (writeButton.hasAttribute('data-write-cancel')) { if (panel) panel.hidden = true; return; }
+   if (writeButton.hasAttribute('data-write-confirm-btn')) {
+    const typed = String(this.root.querySelector('[data-write-input]')?.value || '').trim();
+    const mistake = this.root.querySelector('[data-write-mistake]');
+    if (!/^i\s+understand$/i.test(typed)) { if (mistake) mistake.hidden = false; return; }
+    if (mistake) mistake.hidden = true;
+    const answer = await this.bridge.write({ enabled: true }).catch(error => ({ error: error.message }));
+    if (answer?.error) this.say(answer.error);
+    this.refresh();
+    return;
+   }
+   if (writeButton.hasAttribute('data-write-off')) { await this.bridge.write({ enabled: false }).catch(() => {}); this.refresh(); return; }
+   if (writeButton.hasAttribute('data-write-add')) {
+    const input = this.root.querySelector('[data-write-domain]');
+    const answer = await this.bridge.write({ add: String(input?.value || '') }).catch(error => ({ error: error.message }));
+    const error = this.root.querySelector('[data-write-error]');
+    if (answer?.error) { if (error) { error.textContent = answer.error; error.hidden = false; } }
+    else this.refresh();
+    return;
+   }
+   if (writeButton.dataset.writeRemove !== undefined) {
+    await this.bridge.write({ remove: writeButton.dataset.writeRemove }).catch(() => {});
+    this.refresh();
+    return;
+   }
+  }
   const extButton = event.target.closest('button');
   if (extButton?.hasAttribute('data-ext-toggle')) {
    const card = extButton.closest('.mcp-item');
