@@ -272,6 +272,28 @@ class GeneralSettings {
     <p class="settings-hint tree-note"></p>
     <p class="settings-hint tree-state"></p>
    </section>
+   <section class="general-block general-marketserver" hidden>
+    <div class="general-head quick-head">
+     <span class="settings-label" id="settings-marketserver-label">${t('settings.marketserver')}</span>
+     <button type="button" class="memory-switch marketserver-switch" role="switch" aria-labelledby="settings-marketserver-label"><span class="memory-switch-knob"></span></button>
+    </div>
+    <p class="settings-hint">${t('settings.marketserver.hint')}</p>
+    <div class="quick-row"><span class="quick-row-label">${t('settings.marketserver.url')}</span><code class="settings-mobile-url marketserver-url"></code></div>
+    <div class="quick-row"><span class="quick-row-label">${t('settings.marketserver.token')}</span><code class="settings-mobile-url marketserver-token"></code><button type="button" class="settings-button marketserver-regenerate">${t('settings.marketserver.regenerate')}</button></div>
+    <p class="settings-hint marketserver-status" role="status"></p>
+   </section>
+   <section class="general-block general-alerts">
+    <div class="general-head"><span class="settings-label">${t('settings.alerts')}</span></div>
+    <p class="settings-hint">${t('settings.alerts.hint')}</p>
+    <form class="alerts-add" data-alerts-add novalidate>
+     <label class="mcp-field"><span>${t('settings.alerts.symbol')}</span><input name="symbol" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="BTC"></label>
+     <label class="mcp-field"><span>${t('settings.alerts.condition')}</span><select name="condition"><option value="above">${t('settings.alerts.above')}</option><option value="below">${t('settings.alerts.below')}</option></select></label>
+     <label class="mcp-field"><span>${t('settings.alerts.threshold')}</span><input name="threshold" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="97000"></label>
+     <button type="button" class="settings-button is-primary alerts-add-button">${t('settings.alerts.add')}</button>
+    </form>
+    <div class="alerts-list" data-alerts-list></div>
+    <p class="settings-hint alerts-status" role="status"></p>
+   </section>
    <section class="general-block general-access" hidden>
     <div class="general-head">
      <span class="settings-label">${t('settings.access')}</span>
@@ -289,6 +311,8 @@ class GeneralSettings {
   this.awake = new AwakeSettings(root.querySelector('.general-awake'));
   new AutomationSettings(root.querySelector('.general-automation'));
   new TreeSettings(root.querySelector('.general-tree'));
+  new MarketServerSettings(root.querySelector('.general-marketserver'));
+  new AlertsSettings(root.querySelector('.general-alerts'));
   // A Mac asks the user itself before the app first opens some folders. The block is there only on a Mac.
   this.access = root.querySelector('.general-access');
   root.querySelector('.general-access-open').addEventListener('click', () => window.openghost?.access?.open());

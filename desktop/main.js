@@ -12,6 +12,8 @@ const Proof = require('./proof');
 const Size = require('./size');
 const Quick = require('./quick');
 const Overlay = require('./overlay');
+const MarketServer = require('./mcp-server');
+const Alerts = require('./alerts');
 const Lang = require('./lang');
 const LangVeil = require('./lang-veil');
 const Reveal = require('./reveal');
@@ -645,6 +647,10 @@ if (process.argv.includes('--create-shortcut')) {
   // The Telegram bot (desktop/telegram.js): a message makes the main window unseen if it is not there and its page runs
   // the agent turn. While the bot is on the app keeps its place in the tray.
   Telegram.setup({ store: { read: readStore, write: writeStore }, fromApp, window: () => win, wake: () => showMain(null, true), changed: () => Quick.retray() });
+  // The market MCP server (desktop/mcp-server.js) and the price alerts (desktop/alerts.js): live prices for other
+  // agents when the person turns the server on, and a watched threshold that notifies and opens a chat when crossed.
+  MarketServer.setup({ fromApp });
+  Alerts.setup({ fromApp, window: () => win, showMain, icon: ICON });
   // Point at App (desktop/overlay.js): the floating button and Ctrl+Alt+G. A helper only - it is in none of the
   // stay-in-the-tray tests above, and it comes down on quit with its own shortcut unregistered.
   Overlay.setup({ fromApp, showMain, icon: ICON, window: () => win });

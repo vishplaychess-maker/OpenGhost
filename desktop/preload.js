@@ -102,6 +102,21 @@ contextBridge.exposeInMainWorld('openghost', {
   onChange: callback => ipcRenderer.on('overlay:changed', (event, state) => callback(state)),
   onOpen: callback => ipcRenderer.on('overlay:open', (event, data) => callback(data)),
  },
+ // The market MCP server and the price alerts (desktop/mcp-server.js, desktop/alerts.js): whether the server is
+ // on, where it listens and the token it asks for; and the watched thresholds, with a fired alert's message.
+ market: {
+  get: () => ipcRenderer.invoke('market:get'),
+  set: next => ipcRenderer.invoke('market:set', next),
+  onChange: callback => ipcRenderer.on('market:changed', (event, state) => callback(state)),
+ },
+ alerts: {
+  list: () => ipcRenderer.invoke('alerts:list'),
+  add: input => ipcRenderer.invoke('alerts:add', input),
+  update: (id, changes) => ipcRenderer.invoke('alerts:update', id, changes),
+  remove: id => ipcRenderer.invoke('alerts:remove', id),
+  onChanged: callback => ipcRenderer.on('alerts:changed', (event, data) => callback(data)),
+  onFired: callback => ipcRenderer.on('alerts:fired', (event, data) => callback(data)),
+ },
  // The Telegram bot (desktop/telegram.js keeps it): its settings, which the settings page shows and changes; a message
  // from an allowed user, to be answered by the agent in its Telegram chat; the reply, or why there is none; and that
  // this page is ready to take messages. `onChange` says how the bot stands: running, its name, or what went wrong.
