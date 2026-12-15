@@ -140,6 +140,7 @@ class McpSettings {
     </div>
     ${error}
     <div class="mcp-tools">${tools.length ? tools.map(tool => this.tool(server, tool)).join('') : `<p class="mcp-empty">${escapeHtml(curated && !server.enabled ? 'Enable this server to connect and discover its tools.' : t('settings.mcp.noTools'))}</p>`}</div>
+    ${server.curatedKind === 'playwright' ? `<div class="browser-extension" data-browser-extension><div class="mcp-section-head"><h4>Extension Mode</h4>${server.extension ? '<span class="mcp-badge" data-ext-badge>READ-ONLY</span>' : ''}</div><p class="mcp-meta" data-ext-status>${server.extension ? 'Extension mode on — READ-ONLY. Install the Playwright Extension in Chrome or Edge, enable Browser Use, then click the extension icon in that browser to connect it here. Only navigate, snapshot, screenshot, tabs and wait are allowed; clicks and typing are refused.' : 'Off — the sandbox browser above is used. Extension mode connects to your real, logged-in Chrome instead, read-only.'}</p><button type="button" class="settings-button" data-ext-toggle>${server.extension ? 'Turn off Extension Mode' : 'Enable Extension Mode'}</button></div>` : ''}
     ${server.curatedKind === 'playwright' ? `<div class="browser-tabs" data-browser-tabs><div class="mcp-section-head"><h4>Browser Tabs</h4><button type="button" class="settings-button" data-btabs-refresh>Refresh</button></div><div data-btabs-list><p class="mcp-empty">Enable Browser Use to list its tabs.</p></div></div>` : ''}
    </article>`;
  }
@@ -200,6 +201,21 @@ class McpSettings {
  }
 
  async onClick(event) {
+  const extButton = event.target.closest('button');
+  if (extButton?.hasAttribute('data-ext-toggle')) {
+   const card = extButton.closest('.mcp-item');
+   const server = this.view?.servers.find(each => each.id === card?.dataset.id);
+   if (!server) return;
+   if (server.extension) {
+    await this.bridge.update(server.id, { extension: false }).catch(() => {});
+   } else {
+    const warned = window.confirm('This connects to your real browser with logged-in sessions. Extension mode is READ-ONLY by default. Broker domains (XM, etc.) will never allow clicks/typing even in write mode.');
+    if (!warned) return;
+    await this.bridge.update(server.id, { extension: true, enabled: true }).catch(() => {});
+   }
+   this.refresh();
+   return;
+  }
   const tabButton = event.target.closest('button');
   if (tabButton?.dataset.btabsRefresh !== undefined && tabButton.hasAttribute('data-btabs-refresh')) { this.refreshBrowserTabs(); return; }
   if (tabButton && (tabButton.dataset.btabSwitch !== undefined || tabButton.dataset.btabClose !== undefined)) {

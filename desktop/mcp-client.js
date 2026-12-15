@@ -94,6 +94,18 @@ function isTradingViewHost(host) {
  return !!name && TRADINGVIEW_HOSTS.some(domain => name === domain || name.endsWith('.' + domain));
 }
 
+// Extension mode (Browser Use against the person's real, logged-in Chrome, through the Playwright
+// Extension): read-only, always. Reads pass; anything that would change the page or the browser is refused
+// at dispatch, before a ticket - and broker domains keep their own harder refusal on top of this.
+const EXTENSION_READ_ONLY = 'Extension mode is READ-ONLY: this action is refused so your logged-in browser cannot be changed. Only navigate, snapshot, screenshot, tabs and wait are allowed.';
+const EXTENSION_BLOCKED = new Set([...TV_MUTATING, 'browser_evaluate', 'browser_run_code', 'browser_run_code_unsafe', 'browser_close', 'browser_resize', 'browser_emulate_media']);
+
+function extensionRefusalFor(name, on) {
+ if (!on || !isBrowserTool(name)) return '';
+ const suffix = String(name).replace(/^mcp__browser(_use)?__/i, '');
+ return EXTENSION_BLOCKED.has(suffix) ? EXTENSION_READ_ONLY : '';
+}
+
 function tvRefusalFor(name, args, currentHost) {
  if (!isBrowserTool(name)) return '';
  const suffix = String(name).replace(/^mcp__browser(_use)?__/i, '');
@@ -545,7 +557,7 @@ function createManager(options = {}) {
 
  function curatedState(id) {
   const row = config.curated && typeof config.curated[id] === 'object' ? config.curated[id] : {};
-  return { enabled: row.enabled === true, tools: row.tools && typeof row.tools === 'object' ? row.tools : {} };
+  return { enabled: row.enabled === true, extension: row.extension === true, tools: row.tools && typeof row.tools === 'object' ? row.tools : {} };
  }
  function curatedServers() {
   return CURATED.map(def => {
@@ -553,7 +565,10 @@ function createManager(options = {}) {
    // A curated server may name tools that start off (Browser Use's JS-eval tools): off unless the person has
    // turned that exact tool on, which their saved toggle then says.
    const tools = { ...Object.fromEntries((def.defaultToolsOff || []).map(tool => [tool, false])), ...st.tools };
-   return { ...def, enabled: st.enabled, tools };
+   // Extension mode swaps the sandbox profile for the person's real browser: the same pinned server, pointed
+   // at the Playwright Extension instead of its own in-memory browser.
+   const command = def.curatedKind === 'playwright' && st.extension ? def.command.replace('--isolated', '--extension') : def.command;
+   return { ...def, command, enabled: st.enabled, extension: st.extension, tools };
   });
  }
  function curatedDef(id) { return CURATED.find(item => item.id === id) || null; }
@@ -678,6 +693,7 @@ function createManager(options = {}) {
    hint: server.hint || '',
    dangerousExcluded: Array.isArray(server.dangerousExcluded) ? server.dangerousExcluded : [],
    blockedHosts: Array.isArray(server.blockedHosts) ? server.blockedHosts : [],
+   extension: server.extension === true,
    curatedStatus: curatedStatus(server),
    toolCallTimeoutMs: server.toolCallTimeoutMs || CALL.ms,
   };
@@ -797,7 +813,7 @@ function createManager(options = {}) {
  }
 
  function authorize(name, args, sender) {
-  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; }
+  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; const ext = extensionRefusalFor(name, curatedState('curated-playwright-mcp').extension); if (ext) return { error: ext }; }
   if (!index.has(name)) return { error: `Unknown MCP tool ${name}` };
   prune();
   const ticket = crypto.randomBytes(24).toString('hex');
@@ -822,7 +838,7 @@ function createManager(options = {}) {
 
  async function call(id, name, args, ticket, sender) {
   // Broker domains are refused at dispatch, before the ticket is spent, connected or not.
-  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; }
+  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; const ext = extensionRefusalFor(name, curatedState('curated-playwright-mcp').extension); if (ext) return { error: ext }; }
   const refusal = consume(name, args, ticket, sender);
   if (refusal) return { error: refusal.replace(/^Error:\s*/, '') };
   const found = target(name);
@@ -917,6 +933,7 @@ function createManager(options = {}) {
    config.curated ||= {};
    const row = config.curated[server.id] && typeof config.curated[server.id] === 'object' ? config.curated[server.id] : { enabled: false, tools: {} };
    if (typeof next.enabled === 'boolean') row.enabled = next.enabled;
+   if (typeof next.extension === 'boolean') row.extension = next.extension;
    if (next.tools && typeof next.tools === 'object') {
     row.tools ||= {};
     for (const [tool, on] of Object.entries(next.tools)) {
@@ -930,7 +947,7 @@ function createManager(options = {}) {
    rebuild();
    const fresh = serverById(server.id);
    if (fresh && fresh.enabled === false) await disconnect(server.id);
-   if (fresh && fresh.enabled === true) await connect(server);
+   if (fresh && fresh.enabled === true) await connect(fresh);
    return { ok: true };
   }
   if (typeof next.name === 'string') { const name = cleanName(next.name); if (name) server.name = name; }
@@ -1075,5 +1092,5 @@ function stop() {
 }
 
 module.exports = {
- setup, get, stop, createManager, ROOT, BUILTINS, CURATED, BROKER_HOSTS, TRADINGVIEW_HOSTS, TV_READ_ONLY, blockedHostOf, isBlockedHost, blockedInArgs, isTradingViewHost, tvRefusalFor, commandWords, readOnlySql, inside, parseSearch, normalize, slug,
+ setup, get, stop, createManager, ROOT, BUILTINS, CURATED, BROKER_HOSTS, TRADINGVIEW_HOSTS, TV_READ_ONLY, blockedHostOf, isBlockedHost, blockedInArgs, isTradingViewHost, tvRefusalFor, extensionRefusalFor, EXTENSION_READ_ONLY, commandWords, readOnlySql, inside, parseSearch, normalize, slug,
 };
