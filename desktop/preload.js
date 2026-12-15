@@ -114,6 +114,7 @@ contextBridge.exposeInMainWorld('openghost', {
   add: input => ipcRenderer.invoke('alerts:add', input),
   update: (id, changes) => ipcRenderer.invoke('alerts:update', id, changes),
   remove: id => ipcRenderer.invoke('alerts:remove', id),
+  setSound: next => ipcRenderer.invoke('alerts:sound', next),
   onChanged: callback => ipcRenderer.on('alerts:changed', (event, data) => callback(data)),
   onFired: callback => ipcRenderer.on('alerts:fired', (event, data) => callback(data)),
  },

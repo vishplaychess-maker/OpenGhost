@@ -56,13 +56,26 @@ class AlertsSettings {
   this.form.addEventListener('submit', event => event.preventDefault());
   root.querySelector('.alerts-add-button').addEventListener('click', () => this.add());
   this.list.addEventListener('click', event => this.onClick(event));
-  this.bridge.onChanged?.(data => this.paint(data?.alerts));
+  this.soundSwitch = root.querySelector('.alerts-sound-switch');
+  this.volume = root.querySelector('.alerts-sound-volume');
+  this.volumeValue = root.querySelector('.alerts-sound-volume-value');
+  this.sound = { on: true, volume: 70 };
+  this.soundSwitch?.addEventListener('click', () => this.setSound({ on: !this.sound.on }));
+  this.volume?.addEventListener('input', () => { this.volumeValue.textContent = this.volume.value + '%'; });
+  this.volume?.addEventListener('change', () => this.setSound({ volume: Number(this.volume.value) }));
+  root.querySelector('.alerts-sound-test')?.addEventListener('click', () => { window.AlertSound?.play(Number(this.volume?.value ?? this.sound.volume)); });
+  this.bridge.onChanged?.(data => this.paint(data));
   this.refresh();
  }
 
  async refresh() {
   const data = await this.bridge.list().catch(() => null);
-  if (data) this.paint(data.alerts);
+  if (data) this.paint(data);
+ }
+
+ async setSound(next) {
+  const answer = await this.bridge.setSound?.(next).catch(() => null);
+  if (answer?.sound) this.paint(answer);
  }
 
  async add() {
@@ -99,7 +112,14 @@ class AlertsSettings {
   this.status.dataset.tone = error ? 'error' : '';
  }
 
- paint(alerts) {
+ paint(data) {
+  const alerts = Array.isArray(data) ? data : data?.alerts;
+  if (data?.sound) {
+   this.sound = { on: data.sound.on !== false, volume: Number(data.sound.volume) || 0 };
+   this.soundSwitch?.setAttribute('aria-checked', String(this.sound.on));
+   if (this.volume && document.activeElement !== this.volume) this.volume.value = String(this.sound.volume);
+   if (this.volumeValue) this.volumeValue.textContent = this.sound.volume + '%';
+  }
   if (!Array.isArray(alerts)) return;
   this.alerts = alerts;
   if (!alerts.length) {

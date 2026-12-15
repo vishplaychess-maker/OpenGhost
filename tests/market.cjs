@@ -114,6 +114,15 @@ async function main() {
  check('alerts read back after a restart', Alerts.list().length === 1 && Alerts.list()[0].symbol === 'BTC');
  Alerts.remove(stoodDown.id);
  check('deleting takes the alert away', Alerts.list().length === 0);
+ // The sound preferences: on at 70% by default, clamped, and kept in the same file as the alerts.
+ eq('sound is on at 70% by default', Alerts.soundPrefs(), { on: true, volume: 70 });
+ eq('a volume past the slider clamps to its end', Alerts.setSound({ volume: 150 }).sound, { on: true, volume: 100 });
+ eq('sound can be turned off and set quieter', Alerts.setSound({ on: false, volume: 30 }).sound, { on: false, volume: 30 });
+ const stored = JSON.parse(fs.readFileSync(path.join(dir, 'store', 'alerts.json'), 'utf8'));
+ check('the sound preferences persist beside the alerts', stored.sound?.on === false && stored.sound?.volume === 30 && Array.isArray(stored.alerts));
+ Alerts.setup({ dataDir: dir, onFire: () => {} });
+ eq('sound preferences read back after a restart', Alerts.soundPrefs(), { on: false, volume: 30 });
+ Alerts.setSound({ on: true, volume: 70 });
  Market.priceFor = realPriceFor;
 
  // The MCP server: off until enabled, token-gated, four tools, live-shaped answers.

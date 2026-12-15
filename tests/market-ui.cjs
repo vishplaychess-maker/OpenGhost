@@ -120,6 +120,37 @@ app.whenReady().then(async () => {
  assert.ok(await until(() => Alerts.list()[0]?.enabled === true && !Alerts.list()[0]?.triggered), 'resume re-arms the alert');
  report.checks.push('Resume re-arms a fired alert');
 
+ // The sound: the first crossing beeped (on by default); turning it off silences the next crossing while the
+ // notification and chat still happen; the test button beeps on demand at the slider's volume.
+ const beeps = async () => js(`((window.__alertBeeps||[]).length)`);
+ assert.ok(await beeps() >= 1, 'the first crossing played a beep');
+ const firstBeep = await js(`(window.__alertBeeps||[])[0]`);
+ assert.equal(firstBeep.freq, 800, 'the beep is 800Hz');
+ assert.equal(firstBeep.duration, 200, 'the beep is 200ms');
+ assert.equal(firstBeep.volume, 70, 'the beep used the default volume');
+ report.checks.push('A fired alert plays the 800Hz, 200ms beep at the saved volume');
+ await check('Settings shows the sound switch, volume and test button', `(()=>{const s=document.querySelector('.general-alerts');
+  return s.querySelector('.alerts-sound-switch')?.getAttribute('aria-checked')==='true'
+  &&s.querySelector('.alerts-sound-volume')?.value==='70'&&!!s.querySelector('.alerts-sound-test')})()`);
+ const before = await beeps();
+ await js(`document.querySelector('.alerts-sound-switch').click(), void 0`);
+ assert.ok(await until(() => Alerts.soundPrefs().on === false), 'the sound switch reached the main process');
+ const refired = await Alerts.pollNow();
+ assert.equal(refired.length, 1, 'the re-armed alert fired again');
+ await pause(800);
+ assert.equal(await beeps(), before, 'with sound off, no beep played');
+ assert.ok(await until(async () => js(`[...document.querySelectorAll('.message')].filter(m=>/Price alert: BTC is 99/.test(m.textContent)).length>=2`)), 'the silent crossing still left its chat message');
+ report.checks.push('Sound off: no beep, but notification and chat message still happen');
+ const slider = await js(`(()=>{const v=document.querySelector('.alerts-sound-volume'); v.value='30'; v.dispatchEvent(new Event('input',{bubbles:true})); v.dispatchEvent(new Event('change',{bubbles:true})); return v.value})()`);
+ assert.equal(slider, '30', 'the volume slider took 30');
+ assert.ok(await until(() => Alerts.soundPrefs().volume === 30), 'the volume persisted through the main process');
+ await js(`document.querySelector('.alerts-sound-test').click(), void 0`);
+ assert.ok(await until(async () => (await beeps()) === before + 1), 'the test button beeped');
+ const testBeep = await js(`(window.__alertBeeps||[])[(window.__alertBeeps||[]).length-1]`);
+ assert.equal(testBeep.volume, 30, 'the test beep used the slider volume');
+ assert.equal(testBeep.state, 'running', 'the audio context is running after the test gesture');
+ report.checks.push('Test sound beeps on demand at the slider volume');
+
  // Turn the server back off from the same switch.
  await js(`document.querySelector('.marketserver-switch').click(), void 0`);
  assert.ok(await until(() => !McpServer.state().on && !McpServer.state().running), 'the server stopped');

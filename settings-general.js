@@ -285,6 +285,8 @@ class GeneralSettings {
    <section class="general-block general-alerts">
     <div class="general-head"><span class="settings-label">${t('settings.alerts')}</span></div>
     <p class="settings-hint">${t('settings.alerts.hint')}</p>
+    <div class="quick-row"><span class="quick-row-label" id="settings-alerts-sound-label">${t('settings.alerts.sound')}</span><button type="button" class="memory-switch alerts-sound-switch" role="switch" aria-checked="true" aria-labelledby="settings-alerts-sound-label"><span class="memory-switch-knob"></span></button><button type="button" class="settings-button alerts-sound-test">${t('settings.alerts.test')}</button></div>
+    <div class="quick-row"><span class="quick-row-label" id="settings-alerts-volume-label">${t('settings.alerts.volume')}</span><input type="range" min="0" max="100" step="1" class="alerts-sound-volume" aria-labelledby="settings-alerts-volume-label"><code class="settings-mobile-url alerts-sound-volume-value"></code></div>
     <form class="alerts-add" data-alerts-add novalidate>
      <label class="mcp-field"><span>${t('settings.alerts.symbol')}</span><input name="symbol" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="BTC"></label>
      <label class="mcp-field"><span>${t('settings.alerts.condition')}</span><select name="condition"><option value="above">${t('settings.alerts.above')}</option><option value="below">${t('settings.alerts.below')}</option></select></label>

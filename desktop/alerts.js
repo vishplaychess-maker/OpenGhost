@@ -16,9 +16,12 @@ const appOf = () => electron && typeof electron === 'object' && electron.app && 
 
 const POLL_MS = 60000;
 const CONDITIONS = ['above', 'below'];
+// The sound a crossing makes, kept beside the alerts themselves in the same file: on, at 70%, until changed.
+const DEFAULT_SOUND = { on: true, volume: 70 };
 
 let host = null;
 let rows = [];
+let soundPrefs = { ...DEFAULT_SOUND };
 let timer = null;
 let polling = false;
 
@@ -28,12 +31,30 @@ function load() {
  try {
   const saved = JSON.parse(fs.readFileSync(alertsFile(), 'utf8'));
   rows = Array.isArray(saved?.alerts) ? saved.alerts.filter(valid) : [];
- } catch { rows = []; }
+  soundPrefs = soundOf(saved?.sound);
+ } catch { rows = []; soundPrefs = { ...DEFAULT_SOUND }; }
+}
+
+function soundOf(value) {
+ const volume = Math.round(Number(value?.volume));
+ return {
+  on: value?.on !== false,
+  volume: Number.isFinite(volume) ? Math.min(100, Math.max(0, volume)) : DEFAULT_SOUND.volume,
+ };
+}
+
+const soundView = () => ({ ...soundPrefs });
+
+function setSound(next = {}) {
+ soundPrefs = soundOf({ ...soundPrefs, ...(typeof next.on === 'boolean' ? { on: next.on } : {}), ...(next.volume !== undefined ? { volume: next.volume } : {}) });
+ keep();
+ changed();
+ return { sound: soundView(), alerts: list() };
 }
 
 function keep() {
  try { fs.mkdirSync(path.dirname(alertsFile()), { recursive: true }); } catch {}
- try { fs.writeFileSync(alertsFile(), JSON.stringify({ alerts: rows }, null, 1)); } catch {}
+ try { fs.writeFileSync(alertsFile(), JSON.stringify({ alerts: rows, sound: soundView() }, null, 1)); } catch {}
 }
 
 function valid(row) {
@@ -103,13 +124,13 @@ function changed() {
  const { BrowserWindow } = electron && typeof electron === 'object' ? electron : {};
  if (BrowserWindow) {
   const viewAll = list();
-  for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('alerts:changed', { alerts: viewAll });
+  for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('alerts:changed', { alerts: viewAll, sound: soundView() });
  }
 }
 
 function defaultFire(alert, quote) {
  const text = messageFor(alert, quote);
- const payload = { alert: view(alert), price: quote?.price, currency: quote?.currency || '', text };
+ const payload = { alert: view(alert), price: quote?.price, currency: quote?.currency || '', text, sound: soundView() };
  try {
   const { Notification } = electron && typeof electron === 'object' ? electron : {};
   if (Notification?.isSupported?.()) {
@@ -160,16 +181,17 @@ function setup(options = {}) {
  try { electron?.app?.on?.('will-quit', () => { if (timer) clearInterval(timer); timer = null; }); } catch {}
  const { ipcMain } = electron && typeof electron === 'object' ? electron : {};
  if (ipcMain?.handle && options.fromApp) {
-  ipcMain.handle('alerts:list', event => options.fromApp(event) ? { alerts: list() } : null);
+  ipcMain.handle('alerts:list', event => options.fromApp(event) ? { alerts: list(), sound: soundView() } : null);
   ipcMain.handle('alerts:add', (event, input) => options.fromApp(event) && input && typeof input === 'object' ? add(input) : { error: 'Bad alert.' });
   ipcMain.handle('alerts:update', (event, id, changes) => options.fromApp(event) ? update(id, changes || {}) : { error: 'Bad alert.' });
   ipcMain.handle('alerts:remove', (event, id) => options.fromApp(event) ? remove(id) : { error: 'Bad alert.' });
+  ipcMain.handle('alerts:sound', (event, next) => options.fromApp(event) && next && typeof next === 'object' ? setSound(next) : { error: 'Bad sound settings.' });
  }
  if (!timer) {
   timer = setInterval(() => { pollNow().catch(() => {}); }, POLL_MS);
   timer.unref?.();
  }
- return { alerts: list() };
+ return { alerts: list(), sound: soundView() };
 }
 
-module.exports = { setup, list, add, update, remove, pollNow, crossed, messageFor, POLL_MS };
+module.exports = { setup, list, add, update, remove, pollNow, crossed, messageFor, setSound, soundPrefs: soundView, POLL_MS };

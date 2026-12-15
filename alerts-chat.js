@@ -7,6 +7,8 @@
  const bridge = window.openghost?.alerts;
  if (!bridge?.onFired) return;
  bridge.onFired(data => {
+  // The sound rides with the crossing itself, whether or not the chat below can be opened.
+  if (data?.sound?.on !== false) window.AlertSound?.play(data?.sound?.volume ?? 70);
   if (typeof chat === 'undefined' || typeof library === 'undefined') return;
   const text = String(data?.text || '').trim();
   if (!text) return;
