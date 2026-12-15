@@ -10,6 +10,16 @@ const escapeHtml = text => String(text ?? '').replace(/[&<>"']/g, c => ({ '&': '
 const t = (key, params) => I18n.t(key, params);
 
 const STATUS = { connected: 'settings.mcp.status.connected', connecting: 'settings.mcp.status.connecting', error: 'settings.mcp.status.error', stopped: 'settings.mcp.status.stopped' };
+
+// The browser_tabs answer as rows: "- 3: [Title](https://…)" per tab, the current one marked [active].
+function parseBrowserTabs(text) {
+ const rows = [];
+ for (const line of String(text || '').split('\n')) {
+  const match = /^\s*-?\s*(\d+)[:.)]\s*(\(current\)|\[active\])?\s*\[(.*?)\]\((.*?)\)\s*(\[active\]|\(current\))?/.exec(line);
+  if (match) rows.push({ index: Number(match[1]), title: match[3] || match[4], url: match[4], active: !!(match[2] || match[5]) });
+ }
+ return rows;
+}
 const TRANSPORT = { builtin: 'settings.mcp.transport.builtin', stdio: 'settings.mcp.transport.stdio', sse: 'settings.mcp.transport.sse', http: 'settings.mcp.transport.http' };
 
 class McpSettings {
@@ -89,6 +99,7 @@ class McpSettings {
   if (serverHost) serverHost.innerHTML = servers.length ? servers.map(server => this.card(server)).join('') : `<p class="mcp-empty">${escapeHtml(t('settings.mcp.none'))}</p>`;
   const rootLine = this.root.querySelector('.mcp-root');
   if (rootLine && view.root) rootLine.textContent = t('settings.mcp.root', { root: view.root });
+  this.refreshBrowserTabs();
  }
 
  card(server) {
@@ -129,6 +140,7 @@ class McpSettings {
     </div>
     ${error}
     <div class="mcp-tools">${tools.length ? tools.map(tool => this.tool(server, tool)).join('') : `<p class="mcp-empty">${escapeHtml(curated && !server.enabled ? 'Enable this server to connect and discover its tools.' : t('settings.mcp.noTools'))}</p>`}</div>
+    ${server.curatedKind === 'playwright' ? `<div class="browser-tabs" data-browser-tabs><div class="mcp-section-head"><h4>Browser Tabs</h4><button type="button" class="settings-button" data-btabs-refresh>Refresh</button></div><div data-btabs-list><p class="mcp-empty">Enable Browser Use to list its tabs.</p></div></div>` : ''}
    </article>`;
  }
 
@@ -142,7 +154,62 @@ class McpSettings {
    </div>`;
  }
 
+ // The Browser Tabs panel: the person's press here is the approval, spent through the same one-use ticket
+ // as any other call (authorize, then call with that ticket).
+ async browserCall(args) {
+  const name = 'mcp__browser_use__browser_tabs';
+  const grant = await this.bridge.authorize(name, args).catch(() => null);
+  if (!grant?.ticket) return { error: grant?.error || 'That call was not approved' };
+  return Promise.race([
+   this.bridge.call('btabs-' + Date.now(), name, args, grant.ticket).catch(error => ({ error: error.message })),
+   new Promise(resolve => setTimeout(() => resolve({ error: 'The browser did not answer in time' }), 45000)),
+  ]);
+ }
+
+ async refreshBrowserTabs() {
+  const list = this.root.querySelector('[data-btabs-list]');
+  if (!list || this.btabsBusy) return;
+  let server = this.view?.servers.find(each => each.curatedKind === 'playwright');
+  if (!server || server.status !== 'connected') {
+   const fresh = await this.bridge.list().catch(() => null);
+   if (fresh) { this.view = fresh; server = fresh.servers.find(each => each.curatedKind === 'playwright'); }
+  }
+  if (!server) return;
+  if (server.status !== 'connected') {
+   list.innerHTML = '<p class="mcp-empty">Enable Browser Use to list its tabs.</p>';
+   return;
+  }
+  this.btabsBusy = true;
+  try {
+   const answer = await this.browserCall({ action: 'list' });
+   const rows = parseBrowserTabs(answer?.text || '');
+   list.innerHTML = rows.length ? rows.map(tab => `
+    <article class="mcp-item${tab.active ? '' : ' is-off'}" data-tab-index="${tab.index}">
+     <div class="mcp-item-head">
+      <div class="mcp-item-text">
+       <div class="mcp-item-title"><h4>${escapeHtml(tab.title || tab.url)}</h4>${tab.active ? '<span class="mcp-badge">Active</span>' : ''}</div>
+       <p class="mcp-meta">${escapeHtml(tab.url)}</p>
+      </div>
+      <div class="mcp-item-actions">
+       ${tab.active ? '' : `<button type="button" class="settings-button" data-btab-switch="${tab.index}">Switch</button>`}
+       <button type="button" class="settings-button mcp-remove" data-btab-close="${tab.index}">Close</button>
+      </div>
+     </div>
+    </article>`).join('') : `<p class="mcp-empty">${escapeHtml(answer?.error || 'No tabs reported.')}</p>`;
+  } finally { this.btabsBusy = false; }
+ }
+
  async onClick(event) {
+  const tabButton = event.target.closest('button');
+  if (tabButton?.dataset.btabsRefresh !== undefined && tabButton.hasAttribute('data-btabs-refresh')) { this.refreshBrowserTabs(); return; }
+  if (tabButton && (tabButton.dataset.btabSwitch !== undefined || tabButton.dataset.btabClose !== undefined)) {
+   const switching = tabButton.dataset.btabSwitch !== undefined;
+   const index = Number(switching ? tabButton.dataset.btabSwitch : tabButton.dataset.btabClose);
+   const answer = await this.browserCall({ action: switching ? 'select' : 'close', index });
+   if (answer?.error) this.say(answer.error);
+   else this.refreshBrowserTabs();
+   return;
+  }
   const button = event.target.closest('button');
   if (!button || button.type !== 'button') return;
   const item = button.closest('.mcp-item');
@@ -224,4 +291,5 @@ class McpSettings {
 }
 
 window.McpSettings = McpSettings;
+window.parseBrowserTabs = parseBrowserTabs;
 })();

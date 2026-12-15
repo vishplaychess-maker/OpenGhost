@@ -80,6 +80,27 @@ function blockedInArgs(args) {
 }
 
 const isBrowserTool = name => /^mcp__browser(_use)?__/i.test(String(name || ''));
+
+// TradingView is the one deliberate exception to the broker blocklist: a charting platform with no order
+// execution, so looking at it is allowed - navigate, snapshot, screenshot and tabs - while anything that would
+// change the chart (click, type and their kin) is refused. The page's host is tracked from navigations and
+// snapshots, since a click's arguments carry a ref, not a URL.
+const TRADINGVIEW_HOSTS = ['tradingview.com'];
+const TV_READ_ONLY = 'TradingView is read-only in Browser Use. Use Point-at-App overlay to capture chart regions.';
+const TV_MUTATING = new Set(['browser_click', 'browser_type', 'browser_fill_form', 'browser_press_key', 'browser_drag', 'browser_select_option', 'browser_hover', 'browser_file_upload', 'browser_drop', 'browser_handle_dialog']);
+
+function isTradingViewHost(host) {
+ const name = String(host || '').trim().toLowerCase().replace(/\.$/, '');
+ return !!name && TRADINGVIEW_HOSTS.some(domain => name === domain || name.endsWith('.' + domain));
+}
+
+function tvRefusalFor(name, args, currentHost) {
+ if (!isBrowserTool(name)) return '';
+ const suffix = String(name).replace(/^mcp__browser(_use)?__/i, '');
+ if (!TV_MUTATING.has(suffix)) return '';
+ const host = blockedHostOf(args?.url || args?.href || '') || String(currentHost || '');
+ return isTradingViewHost(host) ? TV_READ_ONLY : '';
+}
 const brokerRefusal = host => `Blocked: ${host} is a broker/trading site. Browser Use will not navigate, click or type on broker domains, so no trade can be placed through it.`;
 // Curated MCP servers shipped by the app (off by default). They are real MCP servers, but their definition lives in
 // code so we can pin a version and safe defaults. Only their enabled/tool-toggle state is persisted in config.
@@ -507,6 +528,7 @@ function createManager(options = {}) {
  const root = path.resolve(options.root || ROOT);
  const onUpdate = typeof options.onUpdate === 'function' ? options.onUpdate : () => {};
  const tickets = new Map();
+ let browserPageHost = '';
  const clients = new Map();
  const states = new Map();
  const calls = new Map();
@@ -775,7 +797,7 @@ function createManager(options = {}) {
  }
 
  function authorize(name, args, sender) {
-  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; }
+  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; }
   if (!index.has(name)) return { error: `Unknown MCP tool ${name}` };
   prune();
   const ticket = crypto.randomBytes(24).toString('hex');
@@ -800,7 +822,7 @@ function createManager(options = {}) {
 
  async function call(id, name, args, ticket, sender) {
   // Broker domains are refused at dispatch, before the ticket is spent, connected or not.
-  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; }
+  if (isBrowserTool(name)) { const host = blockedInArgs(args); if (host) return { error: brokerRefusal(host) }; const tv = tvRefusalFor(name, args, browserPageHost); if (tv) return { error: tv }; }
   const refusal = consume(name, args, ticket, sender);
   if (refusal) return { error: refusal.replace(/^Error:\s*/, '') };
   const found = target(name);
@@ -821,6 +843,11 @@ function createManager(options = {}) {
     if (!client) return { error: `${found.server} is not connected` };
     const timeoutMs = Number(server.toolCallTimeoutMs) > 0 ? Number(server.toolCallTimeoutMs) : CALL.ms;
     result = await withTimeout(client.callTool({ name: found.tool, arguments: input }, undefined, { signal: controller.signal }), timeoutMs, `${found.server} (${found.tool})`);
+    if (isBrowserTool(name)) {
+     // Remember where the browser now stands, for the TradingView read-only check on the next click.
+     const pageUrl = /Page URL:\s*(https?:\/\/[^\s)]+)/.exec(JSON.stringify(result || ''))?.[1] || (found.tool === 'browser_navigate' ? String(input.url || '') : '');
+     if (pageUrl) browserPageHost = blockedHostOf(pageUrl);
+    }
    }
    return normalize(result);
   } catch (error) {
@@ -1048,5 +1075,5 @@ function stop() {
 }
 
 module.exports = {
- setup, get, stop, createManager, ROOT, BUILTINS, CURATED, BROKER_HOSTS, blockedHostOf, isBlockedHost, blockedInArgs, commandWords, readOnlySql, inside, parseSearch, normalize, slug,
+ setup, get, stop, createManager, ROOT, BUILTINS, CURATED, BROKER_HOSTS, TRADINGVIEW_HOSTS, TV_READ_ONLY, blockedHostOf, isBlockedHost, blockedInArgs, isTradingViewHost, tvRefusalFor, commandWords, readOnlySql, inside, parseSearch, normalize, slug,
 };

@@ -28,5 +28,9 @@
   };
   chat.newChat();
   chat.send(prompt, [item]);
+  // Marked as this capture's own message, so the chart button (chart-analyze.js) knows its source.
+  const bubbles = chat.active?.list?.querySelectorAll('.message.is-user');
+  const bubble = bubbles?.[bubbles.length - 1];
+  if (bubble) bubble.dataset.source = 'point-at-app';
  });
 })();
