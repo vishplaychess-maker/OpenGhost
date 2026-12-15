@@ -110,6 +110,7 @@ const SERVICES = [
  { id: 'sandbase', name: 'SandBase', glyph: 'globe', tag: 'SB' },
  { id: 'groq', name: 'Groq', glyph: 'bolt', color: '#F55036', tag: 'GQ' },
  { id: 'subq', name: 'SubQ', glyph: 'globe', tag: 'SQ' },
+ { id: 'overlay', label: 'settings.overlay', glyph: 'ghost', static: true },
  { id: 'telegram', label: 'settings.telegram', glyph: 'bubble', static: true },
  { id: 'whatsapp', label: 'settings.whatsapp', glyph: 'bubble', static: true },
  { id: 'mobile', label: 'settings.mobile', glyph: 'screen', static: true },
@@ -198,6 +199,35 @@ function customRows() {
     </div>
    </div>
   </div>${handRow('custom', 'models', 'model-id')}${handRow('custom', 'context', '131072')}`;
+}
+
+// Point at App (desktop/overlay.js keeps it): the floating button over whatever is on screen and the key
+// combination that starts a selection anywhere. Its line says when that combination is already taken.
+function overlayRows() {
+ const t = name => escapeHtml(I18n.t(`settings.overlay.${name}`));
+ const switchRow = name => `
+  <div class="settings-row">
+   <div class="settings-text">
+    <span class="settings-label" id="settings-overlay-${name}-label">${t(name)}</span>
+    <p class="settings-hint">${t(name + '.hint')}</p>
+   </div>
+   <div class="settings-control">
+    <button type="button" id="settings-overlay-${name}" class="memory-switch overlay-switch" role="switch" data-overlay="${name}" aria-checked="false" aria-labelledby="settings-overlay-${name}-label"><span class="memory-switch-knob"></span></button>
+    <p class="settings-status" data-overlay-status role="status"></p>
+   </div>
+  </div>`;
+ return `
+  ${switchRow('enabled')}
+  <div class="settings-row">
+   <div class="settings-text">
+    <span class="settings-label">${t('shortcut')}</span>
+    <p class="settings-hint">${t('shortcut.hint')}</p>
+   </div>
+   <div class="settings-control">
+    <code class="settings-mobile-url" data-overlay-shortcut></code>
+   </div>
+  </div>
+  ${switchRow('hidden')}`;
 }
 
 // The Telegram bot (desktop/telegram.js keeps it): the token BotFather gives, the user ids it may answer, and the switch
@@ -416,6 +446,9 @@ class Settings {
   this.keys = this.readKeys();
   this.hand = this.readHand();
   this.accounts = Object.fromEntries(ACCOUNTS.map(provider => [provider, { connected: false }]));
+  // Point at App's settings, as the main process has them (desktop/overlay.js).
+  this.overlayBridge = window.openghost?.overlay || null;
+  this.overlay = { on: true, hidden: false, shortcut: 'Ctrl+Alt+G', failed: false };
   // The Telegram bot's settings, as the main process has them (desktop/telegram.js).
   this.telegramBridge = window.openghost?.telegram || null;
   this.telegram = { enabled: false, allowed: [], token: '', running: false, me: '', error: '', refused: '' };
@@ -1020,6 +1053,7 @@ class Settings {
    sandbase: keyRow('sandbase') + handRow('sandbase', 'models', 'deepseek/deepseek-v4.1-flash:free'),
    groq: keyRow('groq') + handRow('groq', 'models', 'llama-3.3-70b-versatile'),
    subq: keyRow('subq') + handRow('subq', 'models', 'subq-savant-1.4'),
+   overlay: overlayRows(),
    telegram: telegramRows(),
    whatsapp: whatsappRows(),
    mobile: mobileRows(),
@@ -1082,6 +1116,7 @@ class Settings {
   this.accountBox = this.accountBoxes.chatgpt || null;
   this.copilotBox = this.accountBoxes.copilot || null;
   if (!window.openghost?.copilot) this.cellOf('copilot').hidden = true;
+  this.wireOverlay();
   this.wireTelegram();
   this.wireWhatsApp();
   this.wireMobile();
@@ -1089,6 +1124,54 @@ class Settings {
 
  // The Telegram section: the token and the user ids are kept as they are typed, a moment after the last key; the switch
  // at once. The main process starts or stops the bot and says how it stands, which the line under the switch shows.
+ // The Point at App section: its switches at once, as the main process has them (desktop/overlay.js).
+ wireOverlay() {
+  const box = this.overlayBox = this.list.querySelector('.provider[data-provider="overlay"]');
+  if (!box) return;
+  const bridge = this.overlayBridge;
+  if (!bridge) { box.hidden = true; return; }
+  this.overlayEnabled = box.querySelector('[data-overlay="enabled"]');
+  this.overlayHidden = box.querySelector('[data-overlay="hidden"]');
+  this.overlayShortcut = box.querySelector('[data-overlay-shortcut]');
+  this.overlayStatus = box.querySelector('[data-overlay-status]');
+  const flip = (node, name, key) => node?.addEventListener('click', async () => {
+   const on = node.getAttribute('aria-checked') !== 'true';
+   node.setAttribute('aria-checked', String(on));
+   const state = await bridge.set({ [key]: on }).catch(() => null);
+   if (state) this.takeOverlay(state);
+   else node.setAttribute('aria-checked', String(name === 'enabled' ? !!this.overlay?.on : !!this.overlay?.hidden));
+  });
+  flip(this.overlayEnabled, 'enabled', 'on');
+  flip(this.overlayHidden, 'hidden', 'hidden');
+  bridge.onChange?.(state => this.takeOverlay(state));
+  this.refreshOverlay();
+ }
+
+ async refreshOverlay() {
+  if (!this.overlayBridge) return;
+  const state = await this.overlayBridge.get().catch(() => null);
+  if (state) this.takeOverlay(state);
+ }
+
+ takeOverlay(state) {
+  if (!state) return;
+  this.overlay = { ...this.overlay, ...state };
+  if (!this.overlayBox) return;
+  this.overlayEnabled?.setAttribute('aria-checked', String(!!state.on));
+  this.overlayHidden?.setAttribute('aria-checked', String(!!state.hidden));
+  if (this.overlayShortcut) this.overlayShortcut.textContent = state.shortcut || '';
+  if (this.overlayStatus) {
+   this.overlayStatus.textContent = state.failed ? I18n.t('settings.overlay.conflict') : !state.on ? I18n.t('settings.overlay.off') : I18n.t('settings.overlay.on');
+   this.overlayStatus.dataset.tone = state.failed ? 'error' : '';
+  }
+  const badge = this.overlayBox.querySelector('.provider-word');
+  if (badge) {
+   badge.textContent = I18n.t(state.failed ? 'settings.overlay.badgeError' : state.on ? 'settings.overlay.badgeOn' : 'settings.overlay.badgeOff');
+   badge.classList.toggle('is-on', !!state.on && !state.failed);
+   badge.classList.toggle('is-bad', !!state.failed);
+  }
+ }
+
  wireTelegram() {
   const box = this.telegramBox = this.list.querySelector('.provider[data-provider="telegram"]');
   if (!box) return;

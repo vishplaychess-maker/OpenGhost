@@ -109,17 +109,17 @@ function described(model, now = Date.now()) {
 }
 
 // A model only its name is known of: one the list does not hold, which the user wrote in by hand.
-const byHand = api => described({ id: api });
+const byHand = (api, now) => described({ id: api }, now);
 
 // Rows that are not chats never reach the picker.
-function rowsOf(list) {
+function rowsOf(list, now) {
 	const rows = Array.isArray(list?.data) ? list.data : Array.isArray(list?.models) ? list.models : [];
 	const seen = new Set(), out = [];
 	for (const row of rows) {
 		const api = String(row?.id || row?.name || '');
 		if (!api || seen.has(api) || NOT_CHAT.test(api) || NO_CHAT.test(api) || row?.active === false) continue;
 		seen.add(api);
-		out.push(described(row));
+		out.push(described(row, now));
 	}
 	return out;
 }
@@ -158,11 +158,11 @@ async function takes(key, { apiUrl = API_URL } = {}) {
 }
 
 // The models the key may chat with, as the public list holds them, then the ones the user named that it does not.
-async function models({ key, names = [] }, { apiUrl = API_URL } = {}) {
+async function models({ key, names = [] }, { apiUrl = API_URL, now } = {}) {
 	const secret = String(key || '').trim();
 	// An empty field is never checked. A space pasted into the field is turned back here rather than sent as a key.
 	if (!secret) throw error('SubQ wants its key before any model can be read.', 400, 'key');
-	const hand = [...new Set(names)].filter(id => typeof id === 'string' && id && !NOT_CHAT.test(id)).map(byHand);
+	const hand = [...new Set(names)].filter(id => typeof id === 'string' && id && !NOT_CHAT.test(id)).map(api => byHand(api, now));
 	// The list is public, so it is read while the key is weighed; only the weighing can turn the key down.
 	const [catalogue, weighed] = await Promise.allSettled([catalogueOf(apiUrl), takes(secret, { apiUrl })]);
 	if (weighed.status === 'rejected') {
@@ -171,8 +171,8 @@ async function models({ key, names = [] }, { apiUrl = API_URL } = {}) {
 		if (problem?.status === 401 || problem?.status === 403) throw problem;
 		// A door that did not answer is not a verdict on the key: the list, or its remembered copy, stands.
 	}
-	const listed = rowsOf(catalogue.status === 'fulfilled' ? catalogue.value : null);
-	const rows = listed.length ? listed : FALLBACK.map(described);
+	const listed = rowsOf(catalogue.status === 'fulfilled' ? catalogue.value : null, now);
+	const rows = listed.length ? listed : FALLBACK.map(row => described(row, now));
 	const have = new Set(rows.map(model => model.api));
 	return [...rows, ...hand.filter(model => !have.has(model.api))];
 }

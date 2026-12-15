@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenGhost</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  body { display: grid; place-items: center; user-select: none; -webkit-user-select: none; }
+  #point {
+    width: 56px; height: 56px; border-radius: 50%; border: 1px solid rgba(255,255,255,.35);
+    background: rgba(18,18,20,.82); box-shadow: 0 4px 18px rgba(0,0,0,.45);
+    display: grid; place-items: center; cursor: pointer; touch-action: none;
+  }
+  #point img { width: 38px; height: 38px; border-radius: 10px; pointer-events: none; }
+  #point:active { background: rgba(38,38,44,.92); }
+</style>
+</head>
+<body>
+  <button id="point" type="button" aria-label="Point at App: select part of the screen" draggable="false">
+    <img src="desktop/icon.png" alt="" draggable="false">
+  </button>
+  <script src="overlay-launcher.js"></script>
+</body>
+</html>

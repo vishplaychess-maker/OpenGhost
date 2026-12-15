@@ -94,6 +94,14 @@ contextBridge.exposeInMainWorld('openghost', {
    set: next => ipcRenderer.invoke('awake:set', next),
   },
  },
+ // Point at App (desktop/overlay.js): its settings for the settings page, and a capture the user dragged on the
+ // screen, which arrives as a picture with the text read from it and opens a chat here.
+ overlay: {
+  get: () => ipcRenderer.invoke('overlay:get'),
+  set: next => ipcRenderer.invoke('overlay:set', next),
+  onChange: callback => ipcRenderer.on('overlay:changed', (event, state) => callback(state)),
+  onOpen: callback => ipcRenderer.on('overlay:open', (event, data) => callback(data)),
+ },
  // The Telegram bot (desktop/telegram.js keeps it): its settings, which the settings page shows and changes; a message
  // from an allowed user, to be answered by the agent in its Telegram chat; the reply, or why there is none; and that
  // this page is ready to take messages. `onChange` says how the bot stands: running, its name, or what went wrong.

@@ -280,6 +280,45 @@ async function screenshotAndRead() {
  };
 }
 
+// The part of a shown picture a physical screen rectangle falls on: scaled by the picture's own shrink, then kept
+// inside it. Pure, so the crop arithmetic can be checked without a screen.
+function cropBox(rect, screenSize, shownSize) {
+ const sx = shownSize.width / Math.max(1, screenSize.width), sy = shownSize.height / Math.max(1, screenSize.height);
+ const x = Math.max(0, Math.min(shownSize.width - 1, Math.round((Number(rect?.x) || 0) * sx)));
+ const y = Math.max(0, Math.min(shownSize.height - 1, Math.round((Number(rect?.y) || 0) * sy)));
+ const right = Math.max(x + 1, Math.min(shownSize.width, Math.round(((Number(rect?.x) || 0) + (Number(rect?.width) || 0)) * sx)));
+ const bottom = Math.max(y + 1, Math.min(shownSize.height, Math.round(((Number(rect?.y) || 0) + (Number(rect?.height) || 0)) * sy)));
+ return { x, y, width: right - x, height: bottom - y };
+}
+
+// A region the user pointed at (desktop/overlay.js): the same grab and the same OCR as the agent's screenshot tools,
+// cropped to the rectangle first. This is a read the user asked for by dragging, so it takes no approval ticket;
+// anything done with what it shows still goes through run() above and its tickets.
+async function captureRegion(rect) {
+ const width = Math.round(Number(rect?.width) || 0), height = Math.round(Number(rect?.height) || 0);
+ if (!Number.isFinite(Number(rect?.x)) || !Number.isFinite(Number(rect?.y)) || width < 1 || height < 1) return { error: 'That part of the screen is not a rectangle.' };
+ const shot = await grabScreen();
+ if (shot.error) return shot;
+ const box = cropBox({ x: Number(rect.x), y: Number(rect.y), width, height }, shot.size, shot.shown);
+ const cropped = shot.image.crop(box);
+ if (cropped.isEmpty()) return { error: 'That part of the screen could not be read.' };
+ const jpeg = cropped.toJPEG(SCREEN.quality), shown = cropped.getSize();
+ let text = '', ocrError = '';
+ try {
+  const worker = await ocrEngine();
+  const result = await worker.recognize(jpeg);
+  text = String(result?.data?.text || '').replace(/\s+$/g, '').slice(0, OCR_MAX.text);
+ } catch (error) {
+  ocrError = String(error && error.message || error || 'OCR failed').replace(/\s+/g, ' ').trim().slice(0, 300);
+ }
+ return {
+  image: `data:image/jpeg;base64,${jpeg.toString('base64')}`,
+  width: shown.width, height: shown.height,
+  text, ocrError: ocrError || undefined,
+  rect: { x: Math.round(Number(rect.x)), y: Math.round(Number(rect.y)), width, height },
+ };
+}
+
 const ACTIONS = { move_mouse: moveMouse, left_click: () => click('left'), right_click: () => click('right'), type_text: typeText, press_key: pressKey, take_screenshot: screenshot, desktop_screenshot_and_read: screenshotAndRead };
 
 // `args` came from the model as JSON. Input actions are refused without the ticket the approval card's Allow produced.
@@ -315,4 +354,4 @@ async function run(id, name, args, ticket, sender) {
  });
 }
 
-module.exports = { NAMES, INPUT, authorize, run };
+module.exports = { NAMES, INPUT, authorize, run, captureRegion, cropBox };

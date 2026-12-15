@@ -11,6 +11,7 @@ const Pdf = require('./pdf');
 const Proof = require('./proof');
 const Size = require('./size');
 const Quick = require('./quick');
+const Overlay = require('./overlay');
 const Lang = require('./lang');
 const LangVeil = require('./lang-veil');
 const Reveal = require('./reveal');
@@ -644,6 +645,9 @@ if (process.argv.includes('--create-shortcut')) {
   // The Telegram bot (desktop/telegram.js): a message makes the main window unseen if it is not there and its page runs
   // the agent turn. While the bot is on the app keeps its place in the tray.
   Telegram.setup({ store: { read: readStore, write: writeStore }, fromApp, window: () => win, wake: () => showMain(null, true), changed: () => Quick.retray() });
+  // Point at App (desktop/overlay.js): the floating button and Ctrl+Alt+G. A helper only - it is in none of the
+  // stay-in-the-tray tests above, and it comes down on quit with its own shortcut unregistered.
+  Overlay.setup({ fromApp, showMain, icon: ICON, window: () => win });
   // WhatsApp (desktop/whatsapp.js): the WhatsApp Web session kept in the app, answered by the agent of a chat of its own.
   // A message makes the main window unseen if it is not there; while auto-reply is on the app stays in the tray.
   WhatsApp.setup({ store: { read: readStore, write: writeStore }, fromApp, window: () => win, wake: () => showMain(null, true), changed: () => Quick.retray() });

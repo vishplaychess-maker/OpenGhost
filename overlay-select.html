@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenGhost</title>
+<style>
+  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; cursor: crosshair; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  #hint {
+    position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%);
+    font: 13px system-ui, sans-serif; color: #fff; background: rgba(10,10,12,.72);
+    padding: 7px 14px; border-radius: 999px; pointer-events: none; white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+  <canvas id="shade"></canvas>
+  <div id="hint">Drag to select part of the screen &middot; Esc to cancel</div>
+  <script src="overlay-select.js"></script>
+</body>
+</html>

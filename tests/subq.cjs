@@ -82,7 +82,7 @@ async function main() {
 	check('The catalogue is a public read: no key, no Authorization header', publicRead.status === 200);
 
 	// The list: chats only, each one free while the promotion runs, with the window only where it is stated.
-	const rows = await SubQ.models({ key: 'sk-good' }, { apiUrl: api });
+	const rows = await SubQ.models({ key: 'sk-good' }, { apiUrl: api, now: day });
 	check('Only chat models come back: no embedding row, no switched-off row, and no Snap row the chat door refuses',
 		!rows.some(model => /embed|old|snap/.test(model.api)) && rows.length === 2);
 	check('Every model is marked free while the promotion runs', rows.every(model => model.free === true));
@@ -105,7 +105,7 @@ async function main() {
 		probes.length === 1 && probes[0].model === 'subq-savant-1.4' && probes[0].max_tokens === 1 && probes[0].stream === true);
 
 	// A model written by hand is added; one the list already holds is not twice.
-	const withHand = await SubQ.models({ key: 'sk-good', names: ['subq-experimental', 'subq-savant-1.4', ''] }, { apiUrl: api });
+	const withHand = await SubQ.models({ key: 'sk-good', names: ['subq-experimental', 'subq-savant-1.4', ''] }, { apiUrl: api, now: day });
 	check('A model written by hand joins the list, and one already held is not repeated',
 		withHand.some(model => model.api === 'subq-experimental') && withHand.filter(model => model.api === 'subq-savant-1.4').length === 1);
 	check('A model that is not a chat is not taken from the hand-written line either',
@@ -123,7 +123,7 @@ async function main() {
 
 	// A door that will not answer is not a verdict on the key: the public list still stands.
 	mode = 'down';
-	const stale = await SubQ.models({ key: 'sk-good' }, { apiUrl: api });
+	const stale = await SubQ.models({ key: 'sk-good' }, { apiUrl: api, now: day });
 	check('A busy generation door leaves the public list in the picker',
 		stale.length === 2 && stale.every(model => model.free === true) && stale.some(model => model.api === 'subq-savant-1.4'));
 	mode = 'ok';
