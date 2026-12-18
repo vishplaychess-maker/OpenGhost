@@ -53,6 +53,15 @@ contextBridge.exposeInMainWorld('openghost', {
   onOpen: callback => ipcRenderer.on('quick:open', (event, id) => callback(id)),
   onSettings: callback => ipcRenderer.on('quick:settings', (event, what) => callback(what)),
  },
+ // Voice input (desktop/voice-input.js): its settings, whether a voice session is listening (so the window may be
+ // kept awake while hidden), and the global shortcut's start/stop toggle from the main process.
+ voice: {
+  get: () => ipcRenderer.invoke('voice:get'),
+  set: next => ipcRenderer.invoke('voice:set', next),
+  status: listening => ipcRenderer.send('voice:status', !!listening),
+  onToggle: callback => ipcRenderer.on('voice:toggle', () => callback()),
+  onChange: callback => ipcRenderer.on('voice:changed', (event, state) => callback(state)),
+ },
  // Where a dropped or picked file lives on disk, so the agent can open it again later.
  pathOf: file => {
   try { return webUtils.getPathForFile(file) || ''; } catch { return ''; }

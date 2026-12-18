@@ -511,9 +511,9 @@ MiniChat.onSignal = () => {
 };
 miniToggle.addEventListener('click', () => { if (chat.active?.record) MiniChat.open({ settings, source: chat, library }); });
 
-function send() {
+function send(voice = false) {
   const text = composerText.text().trim();
-  if ((!text && !attachments.count) || !chat.send(text, attachments.items)) return;
+  if ((!text && !attachments.count) || !chat.send(text, attachments.items, voice ? { voice: true } : undefined)) return;
   attachments.take();
   composerInput.value = '';
   composerText.refresh();
@@ -565,6 +565,27 @@ document.addEventListener('keydown', (event) => {
 
 composerSend.addEventListener('composer-send', () => send());
 composerSend.addEventListener('composer-stop', () => { chat.stop(); syncComposer(); });
+
+// Voice input (voice-input.js): the transcript fills the same field as typing, and a two-second silence sends it through
+// the same send path with the voice badge on the message. The quick chat's window has no voice controller of its own.
+if (MAIN_WINDOW && window.openghost?.voice && window.VoiceInput) {
+  window.VoiceInput.setup({
+    bridge: window.openghost.voice,
+    baseText: () => composerText.text(),
+    setText: (base, transcript) => {
+      const heard = String(transcript || '').trim();
+      const before = String(base || '').replace(/\s+$/, '');
+      const next = heard && before ? `${before} ${heard}` : (heard || base || '');
+      if (composerInput.value === next) return;
+      composerInput.value = next;
+      composerText.refresh();
+      composerScrollbar.update();
+      syncComposer();
+      keepUnsent();
+    },
+    send: () => { send(true); composerInput.focus({ preventScroll: true }); },
+  });
+}
 
 syncComposer();
 

@@ -12,6 +12,7 @@ const Proof = require('./proof');
 const Size = require('./size');
 const Quick = require('./quick');
 const Overlay = require('./overlay');
+const Voice = require('./voice-input');
 const MarketServer = require('./mcp-server');
 const Alerts = require('./alerts');
 const Lang = require('./lang');
@@ -535,11 +536,11 @@ if (process.argv.includes('--create-shortcut')) {
  // a minute. While an agent is at work in the window it is not: the agent goes on as fast as on screen. Once no agent
  // works it is slowed down again, at once if the window is on screen; a window out of sight is let be until it is back,
  // as changing the setting wakes a hidden page (as desktop/quick.js says) and it would then not sleep.
- let working = false;
+ let working = false, listening = false;
  const keepAwake = () => {
   if (!win || win.isDestroyed()) return;
   const slowed = win.webContents.getBackgroundThrottling();
-  if (working) { if (slowed) win.webContents.setBackgroundThrottling(false); return; }
+  if (working || listening) { if (slowed) win.webContents.setBackgroundThrottling(false); return; }
   if (!slowed && win.isVisible() && !win.isMinimized()) win.webContents.setBackgroundThrottling(true);
  };
  ipcMain.on('app:working', (event, on) => {
@@ -559,6 +560,7 @@ if (process.argv.includes('--create-shortcut')) {
    const contents = win.webContents;
    win.on('closed', () => {
     win = null;
+    listening = false;
     Routines.unready();
     Telegram.unready();
     WhatsApp.unready();
@@ -654,6 +656,9 @@ if (process.argv.includes('--create-shortcut')) {
   // Point at App (desktop/overlay.js): the floating button and Ctrl+Alt+G. A helper only - it is in none of the
   // stay-in-the-tray tests above, and it comes down on quit with its own shortcut unregistered.
   Overlay.setup({ fromApp, showMain, icon: ICON, window: () => win });
+  // Voice input (desktop/voice-input.js): the global shortcut brings the main window back if it was minimized or
+  // hidden and tells its page to start or stop listening; while it listens the window is not slowed out of sight.
+  Voice.setup({ fromApp, showMain, window: () => win, listening: on => { listening = !!on; keepAwake(); } });
   // WhatsApp (desktop/whatsapp.js): the WhatsApp Web session kept in the app, answered by the agent of a chat of its own.
   // A message makes the main window unseen if it is not there; while auto-reply is on the app stays in the tray.
   WhatsApp.setup({ store: { read: readStore, write: writeStore }, fromApp, window: () => win, wake: () => showMain(null, true), changed: () => Quick.retray() });

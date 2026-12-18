@@ -94,6 +94,139 @@ class QuickSettings {
  }
 }
 
+// Voice input (desktop/voice-input.js, voice-input.js): whether it is on, its global shortcut (set by pressing the
+// keys, as the quick chat's is), the language spoken, continuous listening, the volume floor that counts as speech,
+// and a ten-second try that writes what it heard under the button.
+class VoiceSettings {
+ constructor(root) {
+  this.root = root;
+  this.bridge = window.openghost?.voice;
+  if (!this.root) return;
+  if (!this.bridge) { this.root.hidden = true; return; }
+  this.mac = window.openghost.platform === 'darwin';
+  this.toggle = root.querySelector('.voice-switch');
+  this.keys = root.querySelector('.voice-keys');
+  this.language = root.querySelector('.voice-language');
+  this.continuous = root.querySelector('.voice-continuous');
+  this.threshold = root.querySelector('.voice-threshold');
+  this.thresholdValue = root.querySelector('.voice-threshold-value');
+  this.test = root.querySelector('.voice-test');
+  this.testText = root.querySelector('.voice-test-text');
+  this.status = root.querySelector('.voice-status');
+  this.state = null;
+  this.recording = false;
+  this.toggle.addEventListener('click', () => this.set({ on: !this.state?.on }));
+  this.continuous.addEventListener('click', () => this.set({ continuous: !this.state?.continuous }));
+  this.keys.addEventListener('click', () => this.record(!this.recording));
+  this.keys.addEventListener('blur', () => this.record(false));
+  this.keys.addEventListener('keydown', event => this.onKey(event));
+  this.language.addEventListener('change', () => this.set({ language: this.language.value }));
+  this.threshold.addEventListener('input', () => { this.thresholdValue.textContent = `${this.threshold.value}%`; });
+  this.threshold.addEventListener('change', () => this.set({ threshold: Number(this.threshold.value) }));
+  this.test.addEventListener('click', () => this.tryVoice());
+  this.onTest = event => this.paintTest(event.detail || {});
+  window.addEventListener('voice:test', this.onTest);
+  this.bridge.onChange?.(state => this.paint(state));
+  this.bridge.get().then(state => {
+   if (!state) return;
+   this.root.hidden = false;
+   this.paint(state);
+  }).catch(() => {});
+ }
+
+ async set(changes) {
+  if (!this.state) return;
+  const state = await this.bridge.set({ ...this.state, ...changes }).catch(() => null);
+  if (state) this.paint(state);
+ }
+
+ record(on) {
+  if (this.recording === on || !this.state?.on) return;
+  this.recording = on;
+  this.paint(this.state);
+ }
+
+ onKey(event) {
+  if (!this.recording) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === 'Escape') { this.record(false); return; }
+  const code = event.code;
+  const key = /^Key[A-Z]$/.test(code) ? code.slice(3) : /^Digit\d$/.test(code) ? code.slice(5) : /^F\d{1,2}$/.test(code) ? code : QUICK_KEYS[code];
+  if (!key) return;
+  const mods = [event.ctrlKey && 'Control', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && (this.mac ? 'Command' : 'Super')].filter(Boolean);
+  if (!mods.length && !/^F\d+$/.test(key)) return;
+  this.recording = false;
+  this.set({ shortcut: [...mods, key].join('+') });
+ }
+
+ words(shortcut) {
+  return String(shortcut || '').split('+').map(part => part === 'Alt' && this.mac ? '⌥' : part === 'Super' && window.openghost.platform === 'linux' ? 'Super' : QUICK_NAMES[part] || part);
+ }
+
+ paintLanguages(state) {
+  const list = Array.isArray(state.languages) ? state.languages : [];
+  if (!this.language.options.length) {
+   this.language.replaceChildren(...list.map(item => {
+    const option = document.createElement('option');
+    option.value = item.code;
+    const key = item.code === 'auto' ? 'settings.voice.auto' : `voice.lang.${item.code}`;
+    option.textContent = I18n.has(key) ? I18n.t(key) : item.name;
+    return option;
+   }));
+  }
+  if (state.language) this.language.value = state.language;
+ }
+
+ paint(state) {
+  if (!state || typeof state !== 'object') return;
+  this.state = state;
+  this.root.hidden = false;
+  this.root.classList.toggle('is-off', !state.on);
+  this.toggle.setAttribute('aria-checked', String(!!state.on));
+  this.keys.disabled = !state.on;
+  this.keys.classList.toggle('is-recording', this.recording);
+  this.keys.replaceChildren(...(this.recording ? [I18n.t('settings.voice.press')] : this.words(state.shortcut).map(word => Object.assign(document.createElement('kbd'), { textContent: word }))));
+  this.paintLanguages(state);
+  this.language.disabled = !state.on;
+  this.continuous.disabled = !state.on;
+  this.continuous.setAttribute('aria-checked', String(!!state.on && state.continuous !== false));
+  this.threshold.disabled = !state.on;
+  if (document.activeElement !== this.threshold) this.threshold.value = String(state.threshold ?? 15);
+  this.thresholdValue.textContent = `${this.threshold.value}%`;
+  this.test.disabled = !state.on;
+  const refused = state.refused || (state.failed && state.on ? state.shortcut : '');
+  this.status.textContent = refused ? I18n.t('settings.voice.refused', { keys: this.words(refused).join(' + ') }) : '';
+ }
+
+ tryVoice() {
+  if (!this.state?.on) return;
+  if (!window.VoiceInput?.startTest) {
+   this.paintTest({ phase: 'done', error: I18n.t('voice.error.unsupported') });
+   return;
+  }
+  window.VoiceInput.startTest();
+ }
+
+ paintTest(detail) {
+  if (detail.phase === 'listening') {
+   this.test.classList.add('is-testing');
+   this.testText.dataset.tone = '';
+   this.testText.textContent = I18n.t('settings.voice.testing', { n: detail.secondsLeft ?? 10 });
+   return;
+  }
+  this.test.classList.remove('is-testing');
+  if (detail.error) {
+   this.testText.textContent = detail.error;
+   this.testText.dataset.tone = 'error';
+   return;
+  }
+  const heard = String(detail.text || '').trim();
+  this.testText.dataset.tone = '';
+  this.testText.textContent = heard ? I18n.t('settings.voice.heard', { text: heard }) : I18n.t('settings.voice.test.none');
+ }
+}
+
 // Whether the computer is kept awake while routines are on (desktop/awake.js), and whether a laptop's closed lid counts
 // too. On a Mac the lid takes the administrator's password, so there it is the user's own choice and starts off.
 class AwakeSettings {
@@ -255,6 +388,21 @@ class GeneralSettings {
     <div class="quick-row awake-lid"><span class="quick-row-label" id="settings-awake-lid">${t('settings.awake.lid')}</span><button type="button" class="memory-switch awake-lid-switch" role="switch" aria-labelledby="settings-awake-lid"><span class="memory-switch-knob"></span></button></div>
     <p class="settings-hint awake-lid-hint"></p>
    </section>
+   <section class="general-block general-voice" hidden>
+    <div class="general-head quick-head">
+     <span class="settings-label" id="settings-voice-label">${t('settings.voice')}</span>
+     <button type="button" class="memory-switch voice-switch" role="switch" aria-checked="true" aria-labelledby="settings-voice-label"><span class="memory-switch-knob"></span></button>
+    </div>
+    <p class="settings-hint">${t('settings.voice.hint')}</p>
+    <div class="quick-row"><span class="quick-row-label" id="settings-voice-keys">${t('settings.voice.keys')}</span><button type="button" class="quick-keys voice-keys" aria-labelledby="settings-voice-keys"></button></div>
+    <div class="quick-row"><span class="quick-row-label" id="settings-voice-language">${t('settings.voice.language')}</span><select class="voice-language" aria-labelledby="settings-voice-language"></select></div>
+    <div class="quick-row"><span class="quick-row-label" id="settings-voice-continuous">${t('settings.voice.continuous')}</span><button type="button" class="memory-switch voice-continuous" role="switch" aria-checked="true" aria-labelledby="settings-voice-continuous"><span class="memory-switch-knob"></span></button></div>
+    <div class="quick-row"><span class="quick-row-label" id="settings-voice-threshold">${t('settings.voice.threshold')}</span><input type="range" min="0" max="100" step="1" class="voice-threshold" aria-labelledby="settings-voice-threshold"><code class="settings-mobile-url voice-threshold-value"></code></div>
+    <p class="settings-hint">${t('settings.voice.threshold.hint')}</p>
+    <div class="quick-row"><span class="quick-row-label">${t('settings.voice.test')}</span><button type="button" class="settings-button voice-test">${t('settings.voice.test.button')}</button></div>
+    <p class="settings-hint voice-test-text" role="status"></p>
+    <p class="settings-status voice-status" role="status"></p>
+   </section>
    <section class="general-block general-automation">
     <div class="general-head quick-head">
      <span class="settings-label" id="settings-automation-label">${t('settings.automation')}</span>
@@ -311,6 +459,7 @@ class GeneralSettings {
   new LanguageSettings(root.querySelector('.general-language'));
   this.quick = new QuickSettings(root.querySelector('.general-quick'));
   this.awake = new AwakeSettings(root.querySelector('.general-awake'));
+  new VoiceSettings(root.querySelector('.general-voice'));
   new AutomationSettings(root.querySelector('.general-automation'));
   new TreeSettings(root.querySelector('.general-tree'));
   new MarketServerSettings(root.querySelector('.general-marketserver'));

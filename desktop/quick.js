@@ -67,7 +67,7 @@ function cardFor(area, box, size, zoom = 1) {
  };
 }
 
-let host = null, config = { ...DEFAULTS }, win = null, tray = null, failed = false, quitting = false;
+let host = null, config = { ...DEFAULTS }, win = null, tray = null, failed = false, quitting = false, bound = '';
 // The window is on its way out (the page is taking the card off), and when it was last seen.
 let leaving = 0, lastSeen = 0, saving = 0;
 // The window's box when the card was taken by its head.
@@ -113,11 +113,20 @@ function read() {
 
 const state = () => ({ on: config.on, shortcut: config.shortcut, startup: config.startup, failed, canStart: STARTUP && app.isPackaged, platform: process.platform });
 
+// Only the quick chat's own combination is ever registered or unregistered here, so the voice input's and the
+// overlay's shortcuts are left alone.
 function bind() {
- globalShortcut.unregisterAll();
+ if (bound) { try { globalShortcut.unregister(bound); } catch {} bound = ''; }
  failed = false;
  if (!config.on) return;
- try { failed = !globalShortcut.register(config.shortcut, toggle); } catch { failed = true; }
+ try {
+  failed = !globalShortcut.register(config.shortcut, toggle);
+  if (!failed) bound = config.shortcut;
+ } catch { failed = true; }
+}
+
+function teardown() {
+ if (bound) { try { globalShortcut.unregister(bound); } catch {} bound = ''; }
 }
 
 function startup() {
@@ -433,7 +442,7 @@ function setup(options) {
  bind();
  dress();
  app.on('before-quit', () => { quitting = true; });
- app.on('will-quit', () => globalShortcut.unregisterAll());
+ app.on('will-quit', teardown);
  const fromApp = options.fromApp, mine = event => fromApp(event) && !!win && event.sender === win.webContents;
  ipcMain.handle('quick:get', event => fromApp(event) ? state() : null);
  ipcMain.handle('quick:set', (event, next) => fromApp(event) && next && typeof next === 'object' ? apply(next) : null);

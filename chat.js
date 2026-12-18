@@ -1756,7 +1756,7 @@ class Chat {
   this.followMoving = false;
  }
 
- send(text, attachments = []) {
+ send(text, attachments = [], options = {}) {
   const conv = this.active, config = this.config(conv), saving = this.economyOf(conv), ghost = this.ghostOf(conv);
   if (conv.locked) return false;
   this.forget(conv, true);
@@ -1778,7 +1778,7 @@ class Chat {
    this.library.update(conv.id, { updated: Date.now(), ...(!conv.record.effort ? { effort: config.effort } : {}) });
   }
   for (const actions of conv.list.querySelectorAll('.message-actions')) actions.remove();
-  const prompt = { text, attachments, at: window.MessageDates?.now() ?? Date.now() };
+  const prompt = { text, attachments, at: window.MessageDates?.now() ?? Date.now(), ...(options?.voice ? { voice: true } : {}) };
   this.follow = true;
   if (conv.turn) {
    this.interject(conv, prompt);
@@ -1982,7 +1982,7 @@ class Chat {
 
  run(conv, prompt, config, bubble) {
   const turn = this.begin(conv, config);
-  const entry = { role: 'user', text: prompt.text, attachments: prompt.attachments.map(slim), content: prompt.text, at: prompt.at ?? Date.now() };
+  const entry = { role: 'user', text: prompt.text, attachments: prompt.attachments.map(slim), content: prompt.text, at: prompt.at ?? Date.now(), ...(prompt.voice ? { voice: true } : {}) };
   conv.messages.push(entry);
   if (bubble) this.nodes.set(entry, bubble);
   this.openPart(conv, turn);
@@ -3141,7 +3141,7 @@ class Chat {
   this.closePart(conv, old);
   this.postPills(conv, turn, old.view.el);
   for (const { prompt, bubble } of queued) {
-   const entry = { role: 'user', text: prompt.text, at: prompt.at ?? Date.now() };
+   const entry = { role: 'user', text: prompt.text, at: prompt.at ?? Date.now(), ...(prompt.voice ? { voice: true } : {}) };
    await this.compose(conv, entry, prompt);
    conv.messages.push(entry);
    this.nodes.set(entry, bubble);
@@ -3188,7 +3188,7 @@ class Chat {
   this.postPills(conv, turn, view.el);
   if (turn.next) collapse(turn.next.el);
   const queued = turn.queue.splice(0).map(({ prompt, bubble }) => {
-   const item = { role: 'user', text: prompt.text, attachments: prompt.attachments.map(slim), content: prompt.text, at: prompt.at ?? Date.now() };
+   const item = { role: 'user', text: prompt.text, attachments: prompt.attachments.map(slim), content: prompt.text, at: prompt.at ?? Date.now(), ...(prompt.voice ? { voice: true } : {}) };
    conv.messages.push(item);
    this.nodes.set(item, bubble);
    QueuedRing.lift(bubble);
@@ -4661,7 +4661,7 @@ class Chat {
   const attachments = (entry.attachments || []).map(item => ({
    ...item, info: FileKinds.describe(item.name), url: item.image ? urls[k++] || '' : item.video?.poster || '', duration: item.video?.duration || 0,
   }));
-  return { text: entry.text || '', attachments, at: entry.at };
+  return { text: entry.text || '', attachments, at: entry.at, ...(entry.voice ? { voice: true } : {}) };
  }
 
  restoredMessage(entry, last = true, later = false) {
@@ -4936,7 +4936,7 @@ class Chat {
   return button;
  }
 
- userMessage({ text, attachments, at }) {
+ userMessage({ text, attachments, at, voice }) {
   const el = document.createElement('div');
   el.className = 'message is-user';
   // A video sent the moment it was added may still be having its frame taken: the attachments come in once it is there.
@@ -4963,6 +4963,13 @@ class Chat {
    Skills.fill(bubble, rest);
    MessageFold.watch(bubble);
    el.append(bubble);
+  }
+  if (voice) {
+   const badge = document.createElement('div');
+   badge.className = 'message-voice-badge';
+   badge.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 10.5a6.5 6.5 0 0 0 13 0"/><path d="M12 17v4M8.5 21h7"/></svg><span></span>';
+   badge.querySelector('span').textContent = I18n.t('voice.via');
+   el.append(badge);
   }
   el.append(this.toolbar(!!text, at));
   el.__entry = { content: text, at };
@@ -5144,17 +5151,17 @@ class SideChat extends Chat {
   this.pin();
  }
 
- send(text, attachments = []) {
+ send(text, attachments = [], options = {}) {
   const conv = this.active;
   if (!conv?.record) return false;
-  if (conv.turn) return super.send(text, attachments);
+  if (conv.turn) return super.send(text, attachments, options);
   const mark = this.behind ? { role: 'moved' } : null, seen = this.state.seen;
   if (mark) {
    conv.messages.push(mark);
    if (!this.waiting) conv.list.append(this.waiting = movedNotice());
   }
   this.state.seen = this.origin.record?.updated || 0;
-  if (!super.send(text, attachments)) {
+  if (!super.send(text, attachments, options)) {
    if (mark) drop(conv.messages, mark);
    this.state.seen = seen;
    return false;
