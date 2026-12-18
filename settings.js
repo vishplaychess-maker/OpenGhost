@@ -800,7 +800,7 @@ class Settings {
   const effort = efforts.includes(preferred) ? preferred : [model?.defaultEffort, DEFAULT_EFFORT].find(level => efforts.includes(level)) || efforts[efforts.length - 1];
   // A window written on a profile belongs to that profile's model: a chat that was given another model keeps that
   // model's own window, which is the one the chat actually fits.
-  const mine = !!model && id === this.profiles.active()?.model;
+  const mine = !!model && id === this.profiles?.active?.()?.model;
   const window = mine && this.contextWindow > 0 ? this.contextWindow
    : SERVED.has(provider) ? model?.context || LOCAL.window : undefined;
   return {
@@ -839,7 +839,7 @@ class Settings {
 
  windowOf(id) {
   // The same rule configFor uses: a profile's own window stands for the model it names, and nowhere else.
-  if (id === this.profiles.active()?.model && this.contextWindow > 0) return this.contextWindow;
+  if (id === this.profiles?.active?.()?.model && this.contextWindow > 0) return this.contextWindow;
   return this.find(id)?.context || DEFAULT_CONTEXT;
  }
 

@@ -6,20 +6,20 @@
 
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white)](https://discord.gg/FPfeqjEDNA) [![Website](https://img.shields.io/badge/Website-try%20it%20in%20your%20browser-171717)](https://andretripol.github.io/OpenGhost/)
 
-**v1.5.9 beta**
+**v1.6.1 beta**
 
-[Windows version 1.5.9](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.5.9/OpenGhost-1.5.9-Setup.exe)
+[Windows version 1.6.1](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.6.1/OpenGhost-1.6.1-Setup.exe)
 
-[Linux version 1.5.9](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.5.9/OpenGhost-1.5.9-linux.tar.gz)
+[Linux version 1.6.1](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.6.1/OpenGhost-1.6.1-linux.tar.gz)
 
-[macOS version 1.5.9](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.5.9/OpenGhost-1.5.9-mac.dmg)
+[macOS version 1.6.1](https://github.com/ANDRETRIPOL/OpenGhost/releases/download/v1.6.1/OpenGhost-1.6.1-mac.dmg)
 
 What's new:
-- Chat beside Ghost, switched at the top of the sidebar: a plain chat with web search, notes, routines, the calendar and memory, and no access to your files, terminal or browser. Its chats, pins and drafts are its own.
-- Learn code step by step: ask to explain or teach code and the answer is a small program that plays line by line — the line that runs, how it reads and is worked out, what each name holds — with a “Guess” before a step that matters.
-- Letters and translations on a card: copy the text in one click, or rewrite it more naturally, more politely or shorter, at once and with no new reply.
-- New providers: an OpenCode Go subscription, OpenCode keys, and a GitHub Copilot subscription through the official Copilot CLI. Settings → Providers is now a grid of logos that opens each service.
-- Portuguese and Simplified Chinese; changing the language no longer visibly reloads the window; chats left a while ago are unloaded from memory and reopen where you were.
+- Smart composer: the AI button in the message box fixes typos in one tap, or turns a rough thought into a clear request with the goal and the details. Add up to five ways of your own; Restore brings your words back.
+- Files open in the app: PDFs, tables, Word, Excel and PowerPoint, code, Markdown, audio and video open from the composer or a sent message, and the arrows leaf through them.
+- Ukrainian: the whole app speaks Ukrainian, and the calendar understands Ukrainian phrases.
+- Comparison cards in glass, of one height, each scrolling inside; the agent’s hidden browser is as wide as a desktop and never clicks a spot that moved since its screenshot.
+- Fixes: checklists and recipes no longer stick out of their cards; small fixes for Safari.
 
 Older versions are on the [Releases](https://github.com/ANDRETRIPOL/OpenGhost/releases) page.
 

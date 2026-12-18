@@ -6,12 +6,25 @@ const STORE = 'openghost.browser';
 const SPLIT_STORE = 'openghost.browser.split';
 const ACCOUNTS = 'openghost.browser.accounts';
 const PANELS = new Set();
+const LISTENERS = new Set();
 const KEY_LINE = [];
 let keyHolding = null;
 const TABS_MAX = 12;
 // How long a new tab may take to start its page; longer than the agent waits for any page to load.
 const READY_WAIT = 45000;
-const WIDTH = { share: 0.44, min: 360, chat: 400 };
+// `hidden`: 1280px stage viewport + 2×6px .browser-stage margins (matches desktop SHOT.max for crisp 1:1 captures).
+const WIDTH = { share: 0.44, min: 360, chat: 400, hidden: 1292 };
+const HIDE_WIDE_FALLBACK = 660;
+
+// Widest unclipped width the hidden browser panel can take inside the current window: always uses the full window
+// up to `WIDTH.hidden` (1280px viewport), never overhangs the window edge (which Chromium clips in capturePage),
+// and never shrinks narrower than the user's own visible panel width on ultrawide displays.
+function hiddenWidth(viewportWidth, gap = 8, visibleWidth = 0) {
+ const g = Number.isFinite(Number(gap)) ? Number(gap) : 8;
+ const avail = Math.max(WIDTH.min, Math.round((Number(viewportWidth) || 0) - g * 2));
+ const visible = Math.max(0, Math.round(Number(visibleWidth) || 0));
+ return Math.min(avail, Math.max(visible, WIDTH.hidden));
+}
 // A page made for a wider screen than the panel is shown whole, zoomed out until its width fits, as far as `min`. A page
 // wider by no more than `slack` (a scrollbar under an element of 100vw) is left as it is: zooming would not cure it.
 const FIT = { min: 0.3, slack: 32, settle: 150, late: 1200, again: 700, resize: 250, tries: 6 };
@@ -100,6 +113,13 @@ class BrowserPanel {
   this.home = null;
   // The agents the user took the browser from (Take control), by where they work: null for the tab on screen.
   this.taken = new Set();
+  // Metadata about active takeovers (`takenMeta`), takeovers that outlived a finished turn (`held`), and completed
+  // handbacks not yet reported to the agent (`pendingHandback`).
+  this.takenMeta = new Map();
+  this.held = new Map();
+  this.pendingHandback = new Map();
+  this.listeners = new Set();
+  this.previews = new Map();
   // For each agent, the page that had the keyboard when it was taken back from the agent's step (see `run`).
   this.lent = new Map();
   this.waiters = [];
@@ -122,6 +142,7 @@ class BrowserPanel {
   for (const item of (saved.tabs || []).slice(0, TABS_MAX)) this.addTab(item.url || '', { title: item.title || '' });
   this.select(this.tabs[saved.active] || this.tabs[0] || null, { lazy: true });
   this.fit();
+  this.syncHiddenWide({ immediate: true });
   bridge?.onEvent(data => this.onEvent(data));
   this.onToggle = () => this.press();
   toggle.addEventListener('browser-toggle', this.onToggle);
@@ -298,14 +319,79 @@ class BrowserPanel {
  }
 
  fit(wanted = this.width) {
-  if (this.split) return;
   const gap = parseFloat(getComputedStyle(this.app).getPropertyValue('--chat-gap')) || 8;
+  if (this.split) {
+   this.app.style.setProperty('--browser-hidden-width', `${hiddenWidth(innerWidth, gap, this.width)}px`);
+   return;
+  }
   const side = this.app.classList.contains('is-sidebar-collapsed') ? 0 : document.querySelector('.sidebar')?.offsetWidth || 0;
   const room = innerWidth - side - gap * 3;
   const max = Math.max(WIDTH.min, room - (this.chatRoom?.() || WIDTH.chat));
   const width = Math.round(Math.min(max, Math.max(WIDTH.min, wanted || room * WIDTH.share)));
   if (wanted) this.width = width;
   this.app.style.setProperty('--browser-width', `${width}px`);
+  this.app.style.setProperty('--browser-hidden-width', `${hiddenWidth(innerWidth, gap, width)}px`);
+ }
+
+ clearHiddenWideWait() {
+  if (this.hiddenWideTimer) {
+   clearTimeout(this.hiddenWideTimer);
+   this.hiddenWideTimer = 0;
+  }
+  if (this.hiddenWideCleanup) {
+   this.hiddenWideCleanup();
+   this.hiddenWideCleanup = null;
+  }
+ }
+
+ // While the browser panel is closed/unseen, expand it silently behind the chat (opacity: 0, no overhang) so the
+ // agent works in a full desktop viewport and the inline live preview card shows the whole desktop page. When the
+ // user opens the panel, drop the wide class immediately so it reveals at the user's saved/docked width; when the
+ // user closes a docked panel, wait until `.main` finishes sliding across it so there is zero flash or reflow bleed.
+ syncHiddenWide({ immediate = false, waitMain = false } = {}) {
+  const root = this.root;
+  if (!root?.classList) return;
+  this.clearHiddenWideWait();
+  if (this.seen) {
+   const wasWide = root.classList.contains('is-hidden-wide');
+   root.classList.remove('is-hidden-wide');
+   if (wasWide) {
+    this.cursorAt = null;
+    this.cursor?.classList?.remove('is-shown');
+   }
+   return;
+  }
+  const applyWide = () => {
+   this.clearHiddenWideWait();
+   if (this.seen || !root.classList) return;
+   const added = !root.classList.contains('is-hidden-wide');
+   root.classList.add('is-hidden-wide');
+   if (added) {
+    this.cursorAt = null;
+    this.cursor?.classList?.remove('is-shown');
+    this.emit('state', { reason: 'viewport', seen: false, wide: true });
+   }
+  };
+  if (immediate || !waitMain || reducedMotion() || root.classList.contains('is-hidden-wide')) {
+   applyWide();
+   return;
+  }
+  const main = this.main;
+  let delay = HIDE_WIDE_FALLBACK;
+  if (typeof getComputedStyle === 'function' && main) {
+   const raw = getComputedStyle(main).getPropertyValue('--motion-duration').trim();
+   const parsed = raw.endsWith('ms') ? parseFloat(raw) : raw.endsWith('s') ? parseFloat(raw) * 1000 : NaN;
+   if (Number.isFinite(parsed) && parsed > 0) delay = Math.round(parsed + 60);
+  }
+  if (typeof main?.addEventListener === 'function') {
+   const onEnd = event => {
+    if (event.target !== main || event.propertyName !== 'right') return;
+    applyWide();
+   };
+   main.addEventListener('transitionend', onEnd);
+   this.hiddenWideCleanup = () => main.removeEventListener('transitionend', onEnd);
+  }
+  this.hiddenWideTimer = setTimeout(applyWide, delay);
  }
 
  // The width the panel takes beside the chat when there is room: the one it was dragged to, or its share of the room.
@@ -365,7 +451,9 @@ class BrowserPanel {
  // comes in from the right, and goes back there before it is out of sight.
  show() {
   const peekClass = this.split ? 'is-split-browser-peek' : 'is-browser-peek';
-  const seen = this.seen, over = seen && !this.docked, root = this.root, was = this.app.classList.contains(peekClass);
+  const seen = this.seen, over = seen && !this.docked, root = this.root;
+  const was = this.app.classList.contains(peekClass);
+  const wasDocked = !this.split && this.app.classList.contains('is-browser-open');
   const apply = () => {
    if (!this.split) this.app.classList.toggle('is-browser-open', this.open && this.docked);
    this.app.classList.toggle(peekClass, this.seen && !this.docked);
@@ -374,15 +462,63 @@ class BrowserPanel {
   root.inert = !seen;
   this.toggle.toggleAttribute('open', seen);
   root.getAnimations().forEach(animation => animation.cancel());
+  if (seen) this.syncHiddenWide({ immediate: true });
   if (was && !over && !this.docked && !reducedMotion()) {
+   this.clearHiddenWideWait();
    root.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateX(24px)' }], { duration: 200, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' }).finished.then(() => {
     root.getAnimations().forEach(animation => animation.cancel());
     apply();
+    this.syncHiddenWide({ immediate: true });
    }, () => {});
   } else {
    apply();
+   if (!seen) this.syncHiddenWide({ waitMain: wasDocked });
    if (over && !was && !reducedMotion()) root.animate([{ opacity: 0, transform: 'translateX(24px)' }, { opacity: 1, transform: 'none' }], { duration: 380, easing: EASE });
   }
+  this.report();
+  this.emit('state', { reason: 'show', seen: this.seen });
+ }
+
+ // Opens the panel on `tab` (docked when there is room, peek overlay otherwise) without interrupting running steps.
+ reveal(tab = null) {
+  if (tab && this.tabs.includes(tab) && this.active !== tab) this.select(tab);
+  if (this.seen) return;
+  if (this.docked) {
+   this.setOpen(true);
+   if (!this.seen && !this.docked) this.setPeek(true);
+  } else {
+   this.peek = true;
+   if (this.open) {
+    this.show();
+    this.onLayout?.();
+   } else {
+    this.setOpen(true);
+   }
+  }
+ }
+
+ isTabShown(tab = null) {
+  return this.seen && (!tab || this.active === tab);
+ }
+
+ subscribe(fn) {
+  (this.listeners ||= new Set()).add(fn);
+  return () => this.listeners.delete(fn);
+ }
+
+ emit(type, detail = {}) {
+  const event = { type, ...detail };
+  if (this.listeners) for (const fn of [...this.listeners]) { try { fn(event); } catch {} }
+  for (const fn of [...LISTENERS]) { try { fn(this, event); } catch {} }
+ }
+
+ // Tracks tabs currently displayed inside inline live preview cards so the main process keeps pointer timing smooth.
+ setPreview(key, tabId) {
+  const map = this.previews ||= new Map();
+  const next = Number(tabId) || 0, prev = map.get(key) || 0;
+  if (next === prev) return;
+  if (next) map.set(key, next);
+  else map.delete(key);
   this.report();
  }
 
@@ -423,41 +559,42 @@ class BrowserPanel {
     clearTimeout(timer);
     tab.id = view.getWebContentsId();
     this.report();
+    this.emit('tab', { reason: 'ready', tab });
     resolve(tab);
    }, { once: true });
    view.addEventListener('render-process-gone', fail, { once: true });
   });
   tab.ready.catch(() => {});
-  const update = () => { this.render(); if (tab === this.active) this.syncBar(); };
+  const update = (reason = 'update') => { this.render(); if (tab === this.active) this.syncBar(); this.emit('tab', { reason, tab }); };
   // The tab spins while the page itself loads, as in Chrome. A frame inside it that loads (an ad, a widget, a counter)
   // also counts as loading for Electron, and would keep the spinner turning while the page sits still.
   view.addEventListener('did-start-navigation', event => {
    if (!event.isMainFrame || event.isInPlace) return;
    tab.loading = true;
    tab.error = '';
-   update();
+   update('nav');
   });
   view.addEventListener('did-stop-loading', () => {
    tab.loading = false;
    const now = view.getURL();
    if (!blank(now)) tab.url = now;
    tab.title = view.getTitle() || tab.title;
-   update();
+   update('load');
    this.save();
    tab.fits = 0;
    setTimeout(() => this.fitPage(tab), FIT.settle);
    setTimeout(() => this.fitPage(tab), FIT.late);
   });
   view.addEventListener('did-navigate-in-page', event => { if (event.isMainFrame) setTimeout(() => this.fitPage(tab), FIT.late); });
-  view.addEventListener('page-title-updated', event => { tab.title = event.title; update(); });
-  view.addEventListener('page-favicon-updated', event => { tab.icon = event.favicons?.[0] || ''; update(); });
-  view.addEventListener('did-navigate', event => { if (hostOf(event.url) !== hostOf(tab.url)) tab.icon = ''; if (!blank(event.url)) tab.url = event.url; update(); });
-  view.addEventListener('did-navigate-in-page', event => { if (event.isMainFrame && !blank(event.url)) { tab.url = event.url; update(); } });
+  view.addEventListener('page-title-updated', event => { tab.title = event.title; update('title'); });
+  view.addEventListener('page-favicon-updated', event => { tab.icon = event.favicons?.[0] || ''; update('icon'); });
+  view.addEventListener('did-navigate', event => { if (hostOf(event.url) !== hostOf(tab.url)) tab.icon = ''; if (!blank(event.url)) tab.url = event.url; update('nav'); });
+  view.addEventListener('did-navigate-in-page', event => { if (event.isMainFrame && !blank(event.url)) { tab.url = event.url; update('nav'); } });
   view.addEventListener('did-fail-load', event => {
    if (!event.isMainFrame || event.errorCode === -3) return;
    tab.error = event.errorDescription || `Error ${event.errorCode}`;
    tab.loading = false;
-   update();
+   update('error');
   });
   view.addEventListener('ipc-message', event => { if (event.channel === 'signin') this.signedIn(String(event.args[0] || '')); });
   view.addEventListener('focus', () => this.grabbed(tab));
@@ -476,6 +613,7 @@ class BrowserPanel {
   if (!lazy) this.save();
   this.report();
   this.sync();
+  this.emit('state', { reason: 'select', tab });
  }
 
  close(tab, { quiet = false } = {}) {
@@ -493,6 +631,7 @@ class BrowserPanel {
   }
   if (this.active === tab) this.select(this.tabs[Math.min(at, this.tabs.length - 1)] || null);
   if (!quiet) { this.render(); this.save(); }
+  this.emit('tab', { reason: 'close', tab });
  }
 
  go(text) {
@@ -581,8 +720,11 @@ class BrowserPanel {
  }
 
  report() {
-  const ids = [...PANELS].filter(panel => panel.seen && panel.active?.id).map(panel => panel.active.id);
-  bridge?.shown({ open: [...PANELS].some(panel => panel.seen), id: (this.seen && this.active?.id) || ids[0] || 0, ids });
+  const all = new Set(PANELS);
+  all.add(this);
+  const ids = [...all].filter(panel => panel.seen && panel.active?.id).map(panel => panel.active.id);
+  const previewIds = [...new Set([...all].flatMap(panel => [...(panel.previews?.values() || [])]).filter(Boolean))];
+  bridge?.shown({ open: [...all].some(panel => panel.seen), id: (this.seen && this.active?.id) || ids[0] || 0, ids, previewIds });
  }
 
  onEvent(data) {
@@ -597,6 +739,7 @@ class BrowserPanel {
     this.createView(tab, data.url);
     this.settle(tab);
     this.save();
+    this.emit('state', { reason: 'open', tab });
     return;
    }
    // A page the agent of the tab on screen is at work in opened it, in the middle of a step of the agent's.
@@ -609,15 +752,18 @@ class BrowserPanel {
     this.holding = null;
     this.giveBack(step);
    }
+   if (from) this.emit('input', { tab: from });
   } else if (data.type === 'key') {
    if (data.action === 'address') this.url.focus();
    else if (data.action === 'new') this.newTab();
    else if (data.action === 'close' && from) this.close(from);
   } else if (data.type === 'pointer') {
    // The page tells where it clicks in its own pixels; a page zoomed out to fit the panel is drawn smaller than that.
-   if (from && from === this.active && this.seen) {
+   if (from) {
     const zoom = from.view?.getZoomFactor?.() || 1;
-    this.point(data.x * zoom, data.y * zoom, Number(data.ms) || 0);
+    const ms = Number(data.ms) || 0;
+    if (from === this.active && this.seen) this.point(data.x * zoom, data.y * zoom, ms);
+    this.emit('pointer', { tab: from, x: data.x, y: data.y, zoom, ms });
    }
   } else if (data.type === 'download') {
    this.notify(I18n.t('browser.downloaded', { name: data.name }));
@@ -707,21 +853,43 @@ class BrowserPanel {
   const was = this.drivers.has(key), seat = (on ? apart : this.drivers.get(key)) ? key : null;
   // A turn that never used the browser ends with nothing to change here.
   if (!on && !was) return;
-  if (on) this.drivers.set(key, apart);
-  else this.drivers.delete(key);
+  if (on) {
+   this.drivers.set(key, apart);
+   // Promote a held post-turn takeover back into active `taken` when the conversation starts driving again.
+   if (this.held?.has(seat)) {
+    const info = this.held.get(seat);
+    this.held.delete(seat);
+    this.taken.add(seat);
+    (this.takenMeta ||= new Map()).set(seat, { ...info, conv: key });
+   }
+  } else {
+   this.drivers.delete(key);
+  }
   if (!on) {
-   // An agent the user took the browser from and that is done no longer waits for it.
-   this.taken.delete(seat);
+   // If the user still holds control when this turn ends, preserve their hold (`held`) so "You're in control · Hand back"
+   // stays visible until they press Hand back (which wakes the agent with the updated page).
+   if (this.taken.has(seat)) {
+    const meta = this.takenMeta?.get(seat);
+    const tab = this.current(seat) || (meta?.tab && this.tabs.includes(meta.tab) ? meta.tab : null) || this.active;
+    const stillDriven = [...this.drivers].some(([other, otherApart]) => (otherApart ? other : null) === seat);
+    if (!stillDriven) {
+     (this.held ||= new Map()).set(seat, { conv: meta?.conv || key, tab, url: meta?.url || tab?.url || '', title: meta?.title || tab?.title || '', at: meta?.at || Date.now() });
+     this.taken.delete(seat);
+     this.takenMeta?.delete(seat);
+    }
+   }
    if (!this.drivers.size) {
     this.taken.clear();
+    this.takenMeta?.clear();
     if (this.cursor.classList.contains('is-shown')) this.keepCursor(CURSOR.rest);
    }
    this.release();
    this.loosen();
   }
   // The keyboard leaves the page on screen only for an agent that works in it.
-  if (on && !was && !this.taken.has(seat) && this.current(seat) === this.active) this.active?.view?.blur();
+  if (on && !was && !this.userHolds(seat) && this.current(seat) === this.active) this.active?.view?.blur();
   this.sync();
+  this.emit('state', { reason: 'drive', key, on, apart, seat });
  }
 
  // Where the agent of a chat works: in the tab on screen, as ever, unless the agent of another chat is at work there;
@@ -742,7 +910,7 @@ class BrowserPanel {
  // A chat's tab of its own is the user's again once neither it nor any agent of the tab on screen is at work.
  loosen() {
   if ([...this.drivers.values()].some(apart => !apart)) return;
-  for (const seat of [...this.seats.keys()]) if (this.chats.has(seat) && !this.drivers.has(seat)) this.vacate(seat);
+  for (const seat of [...this.seats.keys()]) if (this.chats.has(seat) && !this.drivers.has(seat) && !this.held?.has(seat)) this.vacate(seat);
  }
 
  // Where an agent works. The chat's agent works in the tab on screen, as ever. An agent that works apart has a tab of its
@@ -786,12 +954,38 @@ class BrowserPanel {
  }
 
  get userHas() {
-  return this.taken.size > 0 && this.drivers.size > 0;
+  return (this.taken.size > 0 && this.drivers.size > 0) || (this.held?.size || 0) > 0;
  }
 
  // Whether the user took the browser from the agent that works at `seat` (null: in the tab on screen).
  userHolds(seat) {
-  return this.taken.has(seat || null) && this.drivers.size > 0;
+  const key = seat || null;
+  return (this.taken.has(key) && this.drivers.size > 0) || !!this.held?.has(key);
+ }
+
+ // Whether the user currently holds control (mid-turn or after-turn) for `conv`.
+ holdsFor(conv) {
+  if (!conv) return false;
+  for (const meta of this.takenMeta?.values() || []) if (meta?.conv === conv) return true;
+  for (const meta of this.held?.values() || []) if (meta?.conv === conv) return true;
+  return false;
+ }
+
+ // Clears post-turn user control hold when a conversation is stopped, locked, cleared, or deleted.
+ releaseHeld(conv = null) {
+  if (!this.held?.size) return;
+  let changed = false;
+  for (const [seat, meta] of [...this.held]) {
+   if (!conv || meta?.conv === conv || seat === conv) {
+    this.held.delete(seat);
+    changed = true;
+   }
+  }
+  if (changed) {
+   this.loosen();
+   this.sync();
+   this.emit('state', { reason: 'releaseHeld', conv });
+  }
  }
 
  // The agents at work in the tab on screen stop where they are and wait for it: what the step each is in the middle of
@@ -799,19 +993,82 @@ class BrowserPanel {
  take() {
   const tab = this.active;
   if (tab) tab.agent = false;
-  for (const [key, apart] of this.drivers) if (this.current(apart ? key : null) === tab) this.taken.add(apart ? key : null);
+  const events = [];
+  const meta = this.takenMeta ||= new Map();
+  for (const [key, apart] of this.drivers) {
+   const seat = apart ? key : null;
+   if (this.current(seat) === tab) {
+    const fresh = !this.taken.has(seat);
+    this.taken.add(seat);
+    if (fresh || !meta.has(seat)) {
+     const info = { conv: key, seat, tab, url: tab?.url || '', title: tab?.title || '', at: Date.now() };
+     meta.set(seat, info);
+     events.push(info);
+    }
+   }
+  }
   for (const step of this.running.values()) if (this.taken.has(step.seat)) { this.cut.add(step.id); tools?.cancel(step.id); }
   this.sync();
   tab?.view?.focus();
+  for (const info of events) this.emit('control', { action: 'take', ...info });
+  this.emit('state', { reason: 'take' });
  }
 
  handBack() {
+  const events = [];
+  const pending = this.pendingHandback ||= new Map();
+  const collect = (seat, meta, heldAfterTurn) => {
+   const tab = this.current(seat) || (meta?.tab && this.tabs.includes(meta.tab) ? meta.tab : null) || this.active;
+   const info = {
+    conv: meta?.conv || (seat || null),
+    seat,
+    tab,
+    fromUrl: meta?.url || '',
+    fromTitle: meta?.title || '',
+    toUrl: tab?.url || '',
+    toTitle: tab?.title || '',
+    at: Date.now(),
+    heldAfterTurn,
+   };
+   pending.set(seat, info);
+   events.push(info);
+  };
   // The keyboard leaves the page with the user, and comes back to it for the agent's next step that types.
-  for (const seat of this.taken) this.lent.set(seat, this.current(seat)?.view || null);
+  for (const seat of this.taken) {
+   this.lent.set(seat, this.current(seat)?.view || null);
+   collect(seat, this.takenMeta?.get(seat), false);
+  }
   this.taken.clear();
+  this.takenMeta?.clear();
+  for (const [seat, meta] of [...(this.held || [])]) {
+   this.lent.set(seat, this.current(seat)?.view || null);
+   collect(seat, meta, true);
+  }
+  this.held?.clear();
   this.active?.view?.blur();
+  this.loosen();
   this.sync();
   this.release();
+  for (const info of events) this.emit('control', { action: 'handback', ...info });
+  this.emit('state', { reason: 'handback' });
+ }
+
+ // Consumes a recorded handback once so the agent is guaranteed to learn of it even between browser steps.
+ consumeHandback(seat = null, conv = null) {
+  const key = seat || null;
+  const info = this.pendingHandback?.get(key);
+  if (!info) return null;
+  if (conv && info.conv && info.conv !== conv) return null;
+  this.pendingHandback.delete(key);
+  return info;
+ }
+
+ peekHandback(seat = null, conv = null) {
+  const key = seat || null;
+  const info = this.pendingHandback?.get(key);
+  if (!info) return null;
+  if (conv && info.conv && info.conv !== conv) return null;
+  return info;
  }
 
  // Whether the user took the browser while this step of the agent's was running. Asked once.
@@ -820,13 +1077,15 @@ class BrowserPanel {
  }
 
  waitForAgent(seat = null) {
-  return new Promise(resolve => this.waiters.push({ seat, resolve }));
+  const key = seat || null;
+  if (!this.userHolds(key)) return Promise.resolve();
+  return new Promise(resolve => this.waiters.push({ seat: key, resolve }));
  }
 
  // The agents the user no longer holds the browser from go on.
  release() {
   this.waiters = this.waiters.filter(waiter => {
-   if (this.taken.has(waiter.seat)) return true;
+   if (this.userHolds(waiter.seat)) return true;
    waiter.resolve();
    return false;
   });
@@ -839,6 +1098,7 @@ class BrowserPanel {
 
  sync() {
   const driving = this.drivers.size > 0;
+  const holding = (this.held?.size || 0) > 0;
   // The tabs agents work in, with who works in each; one of them not on screen is kept alive behind the one that is.
   const worked = new Map();
   for (const [key, apart] of this.drivers) {
@@ -852,7 +1112,7 @@ class BrowserPanel {
   const busy = here.some(seat => !this.taken.has(seat));
   this.root.classList.toggle('is-agent', driving);
   this.root.classList.toggle('is-driving', busy);
-  this.root.classList.toggle('is-user', driving && this.taken.size > 0 && !busy);
+  this.root.classList.toggle('is-user', ((driving && this.taken.size > 0) || holding) && !busy);
   this.toggle.toggleAttribute('live', driving);
  }
 
@@ -1001,6 +1261,7 @@ class BrowserPanel {
      tab.owner = apart;
      this.seats.set(apart, tab);
      this.settle(tab);
+     this.emit('state', { reason: 'newTab', tab });
     } else {
      tab = this.newTab('', { focus: false });
      tab.agent = true;
@@ -1012,8 +1273,10 @@ class BrowserPanel {
    }
    if (action === 'switch') {
     if (apart) {
-     this.seats.set(apart, pick());
+     const chosen = pick();
+     this.seats.set(apart, chosen);
      this.sync();
+     this.emit('state', { reason: 'select', tab: chosen });
     } else this.select(pick());
     const tab = await this.ensure(apart);
     return tools.run(id, 'browser_snapshot', { tab: tab.id }, cwd);
@@ -1042,8 +1305,21 @@ class BrowserPanel {
  // What the browser holds, for the note at the end of each request; a closed browser with nothing in it says nothing.
  context(seat) {
   const tabs = this.tabs.filter(tab => !blank(tab.url));
-  if (!this.seen && !tabs.length && !this.accounts.length) return '';
-  const lines = [`- The browser panel is ${this.seen ? 'open, the user sees the page' : 'closed; the browser still works, the user can open it with the globe button'}.`];
+  const held = this.userHolds(seat);
+  if (!this.seen && !tabs.length && !this.accounts.length && !held) return '';
+  const tab = this.current(seat);
+  const previewing = !this.seen && tab?.id && [...(this.previews?.values() || [])].includes(tab.id);
+  const visibility = this.seen
+   ? 'open, the user sees the page'
+   : previewing
+    ? 'closed, with a live preview shown in the chat (clicking it opens the full browser panel)'
+    : 'closed; the browser still works, the user can open it with the globe button';
+  const lines = [`- The browser panel is ${visibility}.`];
+  if (held) {
+   const info = this.takenMeta?.get(seat || null) || this.held?.get(seat || null);
+   const where = info?.url && !blank(info.url) ? ` (taken on ${info.url})` : '';
+   lines.push(`- Control: the user currently has control of the browser${where} and is interacting with the page themselves. Wait for them to press Hand back before acting on the page; do not assume previous element refs or page state still apply.`);
+  }
   if (tabs.length) lines.push(`- Open tabs:\n${this.tabsText(seat).split('\n').map(line => `  ${line}`).join('\n')}`);
   else lines.push('- No pages are open in it yet.');
   if (seat) lines.push(`- You work in a tab of your own, behind the one on the user's screen, so you and ${this.chats.has(seat) ? 'the agents of the user\'s other chats' : 'the agent of the main conversation'} can use the browser at the same time. Your first browser step opens it.`);
@@ -1055,5 +1331,16 @@ class BrowserPanel {
 BrowserPanel.cancel = id => {
  for (const panel of PANELS) panel.cancel(id);
 };
+BrowserPanel.subscribe = fn => {
+ LISTENERS.add(fn);
+ return () => LISTENERS.delete(fn);
+};
+BrowserPanel.all = () => [...PANELS];
+BrowserPanel.holdsFor = conv => [...PANELS].some(panel => panel.holdsFor?.(conv));
+BrowserPanel.releaseHeld = conv => {
+ for (const panel of PANELS) panel.releaseHeld?.(conv);
+};
+BrowserPanel.hiddenWidth = hiddenWidth;
+BrowserPanel.WIDTH = WIDTH;
 window.BrowserPanel = BrowserPanel;
 })();
